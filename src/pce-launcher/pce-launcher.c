@@ -68,7 +68,7 @@ typedef struct { char *path; char *label; SDL_Texture *tex; int tw, th; int rece
  * games outside them go to the tab of their kind. Recent: the 5 last played. */
 enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_SET, T_N };   /* T_SET: Settings, no games */
 static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Settings" };
-#define ARCHGX_VERSION "GP2.4-beta1"
+#define ARCHGX_VERSION "GP2.4-beta2"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -2610,11 +2610,12 @@ static const char *net_get(const char *k)
     return "";
 }
 
-static void net_do(const char *args)
+static void net_do(const char *args)               /* in the background: the screen never waits */
 {
     char cmd[300];
-    snprintf(cmd, sizeof cmd, "%s %s > /dev/null 2>&1", net_script(), args);
+    snprintf(cmd, sizeof cmd, "%s %s > /dev/null 2>&1 &", net_script(), args);
     if (system(cmd) != 0) SDL_Log("network: %s failed", args);
+    SDL_Log("network: %s", args);
 }
 
 static void net_scan(void)
@@ -2735,14 +2736,16 @@ static int net_keyboard(SDL_Texture *bg, const char *title, char *buf, size_t ma
 
 static void run_network(SDL_Texture *bg, const char *shot)
 {
-    enum { N_WIFI, N_NET, N_SSH, N_PASS, N_ROWS };
+    enum { N_WIFI, N_NET, N_COUNTRY, N_SSH, N_PASS, N_ROWS };
+    static const char *countries[] = { "US", "CA", "MX", "GB", "IE", "DE", "FR", "ES", "IT", "NL", "SE", "AU", "NZ", "JP", "KR", "BR" };
+    const int ncountries = (int)(sizeof countries / sizeof countries[0]);
     int sel = 0, view = 0, apsel = 0, aptop = 0, i;
     Uint32 next = 0;
     char note[160] = "";
     for (;;) {
         int a, wifi, ssh, rows = N_ROWS, row_h = H / 13, x0 = W / 10, x1 = W * 9 / 10, y0 = H * 22 / 100;
         const char *ip, *st;
-        if (SDL_GetTicks() >= next) { net_status(); next = SDL_GetTicks() + 1500; }
+        if (SDL_GetTicks() >= next) { net_status(); next = SDL_GetTicks() + (atoi(net_get("busy")) ? 500 : 1500); }
         wifi = atoi(net_get("wifi")); ssh = atoi(net_get("ssh"));
         ip = net_get("ip"); st = net_get("state");
         if (!ssh) rows = N_PASS;
@@ -2779,6 +2782,17 @@ static void run_network(SDL_Texture *bg, const char *shot)
             else if (a == A_OK || a == A_RUN || a == A_LEFT || a == A_RIGHT) {
                 if (sel == N_WIFI) { net_do(wifi ? "wifi off" : "wifi on"); next = 0; }
                 else if (sel == N_SSH) { net_do(ssh ? "ssh off" : "ssh on"); next = 0; }
+                else if (sel == N_COUNTRY) {
+                    int k, cur = 0;
+                    char arg[16];
+                    for (k = 0; k < ncountries; k++) if (!strcmp(net_get("country"), countries[k])) cur = k;
+                    cur = (cur + (a == A_LEFT ? ncountries - 1 : 1)) % ncountries;
+                    snprintf(arg, sizeof arg, "country %s", countries[cur]);
+                    net_do(arg);
+                    for (k = 0; k < net_nkv; k++) if (!strcmp(net_kv[k][0], "country")) snprintf(net_kv[k][1], sizeof net_kv[k][1], "%s", countries[cur]);
+                    snprintf(note, sizeof note, "The WiFi channels change at the next start");
+                    next = SDL_GetTicks() + 1500;
+                }
                 else if (sel == N_PASS && (a == A_OK || a == A_RUN)) { net_do("ssh newpass"); next = 0; }
                 else if (sel == N_NET && (a == A_OK || a == A_RUN)) {
                     if (!wifi) snprintf(note, sizeof note, "Switch WiFi on first");
@@ -2812,7 +2826,7 @@ static void run_network(SDL_Texture *bg, const char *shot)
             }
             text(f_hint, "I  Join      II  Back", dim, W / 2, H * 91 / 100, 1);
         } else {
-            static const char *lab[N_ROWS] = { "WiFi", "Network", "Remote access (SSH)", "New SSH password" };
+            static const char *lab[N_ROWS] = { "WiFi", "Network", "Country", "Remote access (SSH)", "New SSH password" };
             char val[160], info[200];
             net_head(bg, "Network");
             for (i = 0; i < rows; i++) {
@@ -2826,7 +2840,8 @@ static void run_network(SDL_Texture *bg, const char *shot)
                     else if (!strcmp(st, "COMPLETED")) snprintf(val, sizeof val, "%.40s  >", net_get("ssid"));
                     else if (st[0] && strcmp(st, "INACTIVE") && strcmp(st, "DISCONNECTED")) snprintf(val, sizeof val, "Connecting...  >");
                     else snprintf(val, sizeof val, "Choose  >");
-                } else snprintf(val, sizeof val, "I  Make a new one");
+                } else if (i == N_COUNTRY) snprintf(val, sizeof val, "<  %s  >", net_get("country")[0] ? net_get("country") : "US");
+                else snprintf(val, sizeof val, "I  Make a new one");
                 text(f_item, val, i == sel ? accent : white, x1 - W / 60, ty, 2);
             }
             {
@@ -2839,7 +2854,8 @@ static void run_network(SDL_Texture *bg, const char *shot)
                     text(f_hint, "Also works with scp and WinSCP (SCP mode). Turn it off when you don't need it.", dim, W / 2, y, 1);
                 }
             }
-            if (note[0]) text(f_item, note, red, W / 2, H * 84 / 100, 1);
+            if (atoi(net_get("busy"))) text(f_item, "Working...", accent, W / 2, H * 84 / 100, 1);
+            else if (note[0]) text(f_item, note, red, W / 2, H * 84 / 100, 1);
             text(f_hint, "I  Change      II  Back", dim, W / 2, H * 91 / 100, 1);
         }
         SDL_RenderPresent(ren);
@@ -3135,7 +3151,9 @@ int main(int argc, char **argv)
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__PADTEST__")) {
                     run_padtest(); qhead = qtail = 0; held = 0;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__NETWORK__")) {
-                    run_network(bg, shot); qhead = qtail = 0; held = 0;
+                    run_network(bg, shot);
+                    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);   /* no stored presses afterwards */
+                    qhead = qtail = 0; held = 0;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__ABOUT__")) {
                     mode = M_ABOUT;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__REPORT__") && usb_dev[0]) {

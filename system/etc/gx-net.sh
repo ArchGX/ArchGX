@@ -9,6 +9,10 @@
 #   gx-net.sh connect       join $GXNET_SSID with $GXNET_PSK (empty = open network)
 #   gx-net.sh wifi on|off
 #   gx-net.sh ssh on|off|newpass
+#   gx-net.sh country XX    two-letter country for the WiFi channels (default US;
+#                           the driver takes it when it loads, i.e. next start)
+# Changes run one at a time (lock); the Settings screen starts them in the
+# background and shows busy=1 from status meanwhile.
 #
 # The stock kernel has no WiFi support built in. Our modules for it (built for
 # the same 4.4.159 kernel, see scripts/build-net.sh) are loaded only while WiFi
@@ -26,6 +30,10 @@ LOG=/userdata/rom/logs/net.log
 DB=/usr/bin/dropbearmulti
 mkdir -p $D $SSHD $RUN 2>/dev/null
 chmod 700 $SSHD 2>/dev/null
+
+lock() { exec 9> $RUN/lock; flock 9; }
+busy() { ! flock -n $RUN/lock true 2>/dev/null; }
+country() { c=$(get country); echo "${c:-US}"; }
 
 log() { echo "$(cut -d' ' -f1 /proc/uptime)s $*" >> $LOG 2>/dev/null; }
 get() { sed -n "s/^$1=//p" $CFG 2>/dev/null | tail -1; }
@@ -48,24 +56,39 @@ modules_up() {
 	fi
 	touch $D/loading; sync
 	grep -q '^cfg80211 ' /proc/modules || insmod $MOD/cfg80211.ko 2>> $LOG || { rm -f $D/loading; sync; log "cfg80211 failed to load"; return 1; }
-	insmod $MOD/8821au.ko rtw_power_mgnt=0 2>> $LOG || { rm -f $D/loading; sync; log "8821au failed to load"; return 1; }
+	# Realtek's own channel tables for the chosen country (the kernel has no
+	# regulatory database, so the OS default would be the restrictive "world")
+	insmod $MOD/8821au.ko rtw_power_mgnt=0 rtw_regd_src=0 rtw_country_code="$(country)" 2>> $LOG ||
+		{ rm -f $D/loading; sync; log "8821au failed to load"; return 1; }
 	rm -f $D/loading; sync
-	log "WiFi modules loaded"
+	log "WiFi modules loaded (country $(country))"
+}
+
+running() { [ -f $RUN/$1.pid ] && kill -0 "$(cat $RUN/$1.pid)" 2>/dev/null; }
+
+dhcp_up() {
+	running dhcp || udhcpc -b -S -i "$1" -s /etc/gx-udhcpc.sh -p $RUN/dhcp.pid -t 0 -T 3 -A 5 > /dev/null 2>&1
 }
 
 wpa_up() {
 	i=$(iface); [ -n "$i" ] || return 1
-	[ -f $RUN/wpa.pid ] && kill -0 "$(cat $RUN/wpa.pid)" 2>/dev/null && return 0
+	if running wpa; then wcli reconnect > /dev/null; dhcp_up "$i"; return 0; fi
 	[ -f $WPA_CONF ] || printf 'ctrl_interface=%s\nupdate_config=1\n' $CTRL > $WPA_CONF
+	w=/userdata/rom/logs/wpa.log; [ -f $w ] && [ "$(stat -c %s $w)" -gt 262144 ] && mv $w $w.old
 	ip link set "$i" up 2>/dev/null
-	wpa_supplicant -B -i "$i" -D nl80211 -c $WPA_CONF -C $CTRL -P $RUN/wpa.pid >> $LOG 2>&1 || { log "wpa_supplicant failed"; return 1; }
-	udhcpc -b -S -i "$i" -s /etc/gx-udhcpc.sh -p $RUN/dhcp.pid -t 0 -T 3 -A 5 > /dev/null 2>&1
+	wpa_supplicant -B -t -f $w -i "$i" -D nl80211 -c $WPA_CONF -C $CTRL -P $RUN/wpa.pid >> $LOG 2>&1 || { log "wpa_supplicant failed"; return 1; }
+	wcli set country "$(country)" > /dev/null
+	dhcp_up "$i"
 	log "WiFi up on $i"
 }
 
+# WiFi off: disconnect and drop the address. The interface itself stays up:
+# taking it down can hang inside the Realtek driver (seen in beta1).
 wpa_down() {
-	for p in dhcp wpa; do [ -f $RUN/$p.pid ] && kill "$(cat $RUN/$p.pid)" 2>/dev/null; rm -f $RUN/$p.pid; done
-	i=$(iface); [ -n "$i" ] && { ip addr flush dev "$i" 2>/dev/null; ip link set "$i" down 2>/dev/null; }
+	[ -n "$(iface)" ] && running wpa && wcli disconnect > /dev/null
+	[ -f $RUN/dhcp.pid ] && kill "$(cat $RUN/dhcp.pid)" 2>/dev/null; rm -f $RUN/dhcp.pid
+	i=$(iface); [ -n "$i" ] && ip addr flush dev "$i" 2>/dev/null
+	: > /tmp/resolv.conf
 }
 
 ssh_up() {
@@ -91,7 +114,7 @@ daemon)
 	echo $$ > $RUN/daemon.pid
 	[ "$(get ssh)" = 1 ] && ssh_up
 	while :; do
-		if [ "$(get wifi)" = 1 ]; then
+		if [ "$(get wifi)" = 1 ] && flock -n $RUN/lock true; then
 			# a supported dongle present (vendor:product in the driver's list)?
 			if ! grep -q '^8821au ' /proc/modules; then
 				for d in /sys/bus/usb/devices/*; do
@@ -100,13 +123,15 @@ daemon)
 					grep -qi "^$id" /usr/share/archgx/wifi-ids.txt 2>/dev/null && { modules_up; break; }
 				done
 			fi
-			[ -n "$(iface)" ] && wpa_up
+			[ -n "$(iface)" ] && ! running wpa && { lock; [ "$(get wifi)" = 1 ] && wpa_up; exec 9>&-; }
 		fi
 		sleep 3
 	done ;;
 status)
 	i=$(iface)
 	echo "wifi=$(get wifi)"
+	echo "busy=$(busy && echo 1 || echo 0)"
+	echo "country=$(country)"
 	echo "adapter=$([ -n "$i" ] && echo yes || echo no)"
 	if [ -n "$i" ] && [ -S $CTRL/$i ]; then
 		wcli status | sed -n 's/^wpa_state=/state=/p; s/^ssid=/ssid=/p'
@@ -120,6 +145,7 @@ scan)
 		awk -F '\t' '!seen[$3]++' | head -20 ;;
 connect)
 	[ -n "$GXNET_SSID" ] || exit 1
+	lock
 	hex=$(printf %s "$GXNET_SSID" | hexdump -v -e '/1 "%02x"')
 	{
 		printf 'ctrl_interface=%s\nupdate_config=1\n\nnetwork={\n\tssid=%s\n\tscan_ssid=1\n' $CTRL "$hex"
@@ -127,15 +153,20 @@ connect)
 		printf '}\n'
 	} > $WPA_CONF.new && chmod 600 $WPA_CONF.new && mv $WPA_CONF.new $WPA_CONF; sync
 	log "joining \"$GXNET_SSID\""
-	if [ -S $CTRL/"$(iface)" ]; then wcli reconfigure > /dev/null; else wpa_up; fi ;;
+	if running wpa; then wcli reconfigure > /dev/null; wcli reconnect > /dev/null; dhcp_up "$(iface)"; else wpa_up; fi ;;
 wifi)
+	lock
 	if [ "$2" = on ]; then put wifi 1; modules_up && wpa_up
 	else put wifi 0; wpa_down; log "WiFi off"; fi ;;
+country)
+	lock
+	case "$2" in [A-Z][A-Z]) put country "$2"; running wpa && wcli set country "$2" > /dev/null; log "country $2 (WiFi channels change at the next start)" ;; esac ;;
 ssh)
+	lock
 	case "$2" in
 	on) put ssh 1; ssh_up ;;
 	off) put ssh 0; ssh_down; log "SSH off" ;;
 	newpass) newpass; log "new SSH password" ;;
 	esac ;;
-*) echo "usage: $0 daemon|status|scan|connect|wifi on|off|ssh on|off|newpass" >&2; exit 1 ;;
+*) echo "usage: $0 daemon|status|scan|connect|wifi on|off|ssh on|off|newpass|country XX" >&2; exit 1 ;;
 esac

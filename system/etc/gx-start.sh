@@ -856,7 +856,7 @@ copy_watched() {
 # $2 when given. Prints the file name.
 bug_report() {
 	rd=$TMP/report; rm -rf $rd; mkdir -p $rd
-	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log; do
+	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log wpa.log; do
 		[ -f "$LOGD/$f" ] && tail -c 2000000 "$LOGD/$f" > "$rd/$f"
 	done
 	{

@@ -5,7 +5,9 @@
 - **Settings > Network:** switch WiFi on, pick a network, type its password on an on-screen keyboard. Shows the console's address.
 - **WiFi adapters:** Realtek RTL8821AU / RTL8811AU USB dongles (e.g. TP-Link Archer T2U, T2U Plus, T2U Nano). The stock kernel has no WiFi support, so ArchGX adds it as kernel modules built for the same kernel (4.4.159), loaded only while WiFi is on. Nothing replaces the kernel. If the console ever stops while loading them, WiFi is switched off at the next start.
 - **Remote access (SSH):** off by default. When on, Settings shows `ssh root@<address>` and a password made on the console; *New SSH password* replaces it. scp works too.
-- Logs: `logs/net.log`, included in bug reports. WiFi passwords are never logged.
+- **Country** setting (default US) for the WiFi channels, so 5 GHz hotspots work; it takes effect at the next start.
+- Network changes run in the background with a "Working..." note; switching WiFi off disconnects without shutting the adapter down (that could hang the Realtek driver and freeze the console in beta1).
+- Logs: `logs/net.log` and `logs/wpa.log` (connection details), included in bug reports. WiFi passwords are never logged.
 
 ## GP2.3: choose which controller is which player
 
