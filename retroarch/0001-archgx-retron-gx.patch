@@ -4,14 +4,12 @@ Date: Wed, 11 Nov 2026 21:08:30 -0500
 Subject: [PATCH] ArchGX: RetroN GX support
 
 ---
- command.c                               |  17 ++-
- gfx/video_filters/ArchGX_Scanlines.filt |   4 +
- gfx/video_filters/archgx_scanlines.c    | 160 ++++++++++++++++++++++++
- input/input_driver.c                    |   8 ++
- retroarch.c                             | 151 ++++++++++++++++++++++
- 5 files changed, 338 insertions(+), 2 deletions(-)
- create mode 100644 gfx/video_filters/ArchGX_Scanlines.filt
- create mode 100644 gfx/video_filters/archgx_scanlines.c
+ command.c                               |   17 ++
+ gfx/video_filters/ArchGX_Scanlines.filt |    4 +
+ gfx/video_filters/archgx_scanlines.c    |  160 ++++++++++++++++++++
+ input/input_driver.c                    |    8 +
+ retroarch.c                             |  245 +++++++++++++++++++++++++++++++
+ 5 files changed, 432 insertions(+), 2 deletions(-)
 
 diff --git a/command.c b/command.c
 index 40f6310..d96a458 100644
@@ -273,7 +271,7 @@ index 8b397d0..7fcd34a 100644
        bsv_movie_ctl(BSV_MOVIE_CTL_SET_INPUT, &res);
  
 diff --git a/retroarch.c b/retroarch.c
-index 42c8fa2..2ff9958 100644
+index 42c8fa2..67aa2a2 100644
 --- a/retroarch.c
 +++ b/retroarch.c
 @@ -118,6 +118,8 @@
@@ -285,7 +283,7 @@ index 42c8fa2..2ff9958 100644
  #include "retroarch.h"
  
  #include "command.h"
-@@ -3350,6 +3352,153 @@ void runloop_unset(enum runloop_action action)
+@@ -3350,6 +3352,247 @@ void runloop_unset(enum runloop_action action)
   * button input in order to wake up the loop,
   * -1 if we forcibly quit out of the RetroArch iteration loop.
   **/
@@ -299,9 +297,77 @@ index 42c8fa2..2ff9958 100644
 + *    volume=<dB>, sprites=0|1 (pce_/sgx_nospritelimit), turbo1=0|1, turbo2=0|1,
 + *    palette=0|1 (RGB / Composite colours).
 + *    Re-read when its modification time changes; unchanged values are skipped.
-+ * 3. Turbo for buttons I and II: see input_state() in input_driver.c. */
++ * 3. Turbo for buttons I and II: see input_state() in input_driver.c.
++ * 4. Player order (ra-set "order="): which controller is which player.
++ *    RetroArch numbers controllers in the order it finds them, and the
++ *    console's two controller ports (cart reader, 2e25:988c) are always found
++ *    first, even when empty, so a USB pad would be player 3. Here players are
++ *    given out from the wanted order (a list of controller identities
++ *    "vid:pid:n", n = 1st, 2nd... controller with that ID), then USB pads,
++ *    then the console ports. The result goes to /tmp/gx/ra-pads for the
++ *    in-game menu: one line per controller, "player<TAB>id<TAB>name". */
 +unsigned archgx_turbo_mask = 0;   /* bit 0 = I (RetroPad A), bit 1 = II (RetroPad B) */
 +unsigned archgx_frame      = 0;
++static char archgx_order[256];    /* wanted order; empty = USB pads first */
++static bool archgx_order_dirty = true;
++
++#define ARCHGX_PORT_VID 0x2e25    /* the console's controller ports (cart reader) */
++#define ARCHGX_PLAYERS  5
++
++static void archgx_players(settings_t *settings)
++{
++   unsigned n = input_config_get_device_count(), i, k, np = 0, pass;
++   unsigned map[MAX_USERS];
++   bool used[MAX_INPUT_DEVICES] = { false };
++   char ids[MAX_INPUT_DEVICES][24];
++   char tok[256], *save = NULL, *t;
++   FILE *f;
++
++   if (n > MAX_INPUT_DEVICES)
++      n = MAX_INPUT_DEVICES;
++   for (i = 0; i < n; i++)
++   {
++      unsigned occ = 1, j;
++      for (j = 0; j < i; j++)
++         if (input_config_get_vid(j) == input_config_get_vid(i)
++               && input_config_get_pid(j) == input_config_get_pid(i))
++            occ++;
++      snprintf(ids[i], sizeof(ids[i]), "%04x:%04x:%u",
++            input_config_get_vid(i), input_config_get_pid(i), occ);
++   }
++   /* 1. the wanted order */
++   strlcpy(tok, archgx_order, sizeof(tok));
++   for (t = strtok_r(tok, ",", &save); t && np < n; t = strtok_r(NULL, ",", &save))
++      for (i = 0; i < n; i++)
++         if (!used[i] && string_is_equal(ids[i], t))
++         {
++            used[i] = true;
++            map[np++] = i;
++            break;
++         }
++   /* 2. then USB pads, then the console ports */
++   for (pass = 0; pass < 2; pass++)
++      for (i = 0; i < n; i++)
++         if (!used[i] && ((input_config_get_vid(i) == ARCHGX_PORT_VID) == (pass == 1)))
++         {
++            used[i] = true;
++            map[np++] = i;
++         }
++   for (k = 0; k < ARCHGX_PLAYERS; k++)
++      settings->uints.input_joypad_map[k] = k < np ? map[k] : n + (k - np);
++
++   if ((f = fopen("/tmp/gx/ra-pads.new", "w")))
++   {
++      for (k = 0; k < np; k++)
++         fprintf(f, "%u\t%s\t%s\n", k + 1, ids[map[k]],
++               input_config_get_device_name(map[k]) ? input_config_get_device_name(map[k]) : "");
++      fclose(f);
++      rename("/tmp/gx/ra-pads.new", "/tmp/gx/ra-pads");
++   }
++   for (k = 0; k < np && k < ARCHGX_PLAYERS; k++)
++      RARCH_LOG("[ArchGX] player %u: %s %s\n", k + 1, ids[map[k]],
++            input_config_get_device_name(map[k]) ? input_config_get_device_name(map[k]) : "");
++}
 +
 +static void archgx_core_option(const char *key, const char *val)
 +{
@@ -374,6 +440,13 @@ index 42c8fa2..2ff9958 100644
 +      archgx_turbo_mask = (archgx_turbo_mask & ~1u) | (val[0] == '1' ? 1u : 0u);
 +   else if (string_is_equal(key, "turbo2"))
 +      archgx_turbo_mask = (archgx_turbo_mask & ~2u) | (val[0] == '1' ? 2u : 0u);
++   else if (string_is_equal(key, "order"))
++   {
++      if (string_is_equal(archgx_order, val))
++         return;
++      strlcpy(archgx_order, val, sizeof(archgx_order));
++      archgx_order_dirty = true;
++   }
 +   else
 +      return;
 +   RARCH_LOG("[ArchGX] setting %s=%s\n", key, val);
@@ -393,6 +466,25 @@ index 42c8fa2..2ff9958 100644
 +   if (++counter < 30)
 +      return;
 +   counter = 0;
++
++   {  /* controllers plugged in or out: give out the players again */
++      static char sig[512];
++      char now[512] = "";
++      unsigned i, n = input_config_get_device_count();
++      for (i = 0; i < n && i < MAX_INPUT_DEVICES; i++)
++      {
++         char one[64];
++         snprintf(one, sizeof(one), "%04x%04x%.40s;", input_config_get_vid(i),
++               input_config_get_pid(i), input_config_get_device_name(i) ? input_config_get_device_name(i) : "");
++         strlcat(now, one, sizeof(now));
++      }
++      if (archgx_order_dirty || !string_is_equal(now, sig))
++      {
++         strlcpy(sig, now, sizeof(sig));
++         archgx_order_dirty = false;
++         archgx_players(settings);
++      }
++   }
 +
 +   f = fopen("/sys/devices/platform/adc-vol/ratio", "r");
 +   if (f)
@@ -439,7 +531,7 @@ index 42c8fa2..2ff9958 100644
  int runloop_iterate(unsigned *sleep_ms)
  {
     unsigned i;
-@@ -3383,6 +3532,8 @@ int runloop_iterate(unsigned *sleep_ms)
+@@ -3383,6 +3626,8 @@ int runloop_iterate(unsigned *sleep_ms)
        runloop_frame_time.callback(delta);
     }
  

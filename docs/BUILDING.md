@@ -101,3 +101,4 @@ Test hooks (environment variables) in `pce-launcher`:
 | `PCE_LAUNCHER_KEYS` | Comma-separated scripted input: `up`, `down`, `left`, `right`, `ok`, `back`, `run`, `select` |
 | `PCE_LAUNCHER_SHOT` | Save the screen as BMP once the keys are processed, then exit |
 | `PCE_LAUNCHER_KEYS_DELAY` | In-game mode: wait this many seconds (snapshots keep running) before the keys |
+| `PCE_LAUNCHER_PADS` | In-game mode: read the controller list from this file instead of `/tmp/gx/ra-pads` (lines `player<TAB>vid:pid:n<TAB>name`) |
