@@ -1,5 +1,12 @@
 # Changelog
 
+## GP2.4 (in progress): WiFi and SSH
+
+- **Settings > Network:** switch WiFi on, pick a network, type its password on an on-screen keyboard. Shows the console's address.
+- **WiFi adapters:** Realtek RTL8821AU / RTL8811AU USB dongles (e.g. TP-Link Archer T2U, T2U Plus, T2U Nano). The stock kernel has no WiFi support, so ArchGX adds it as kernel modules built for the same kernel (4.4.159), loaded only while WiFi is on. Nothing replaces the kernel. If the console ever stops while loading them, WiFi is switched off at the next start.
+- **Remote access (SSH):** off by default. When on, Settings shows `ssh root@<address>` and a password made on the console; *New SSH password* replaces it. scp works too.
+- Logs: `logs/net.log`, included in bug reports. WiFi passwords are never logged.
+
 ## GP2.3: choose which controller is which player
 
 - **In-game menu → Controllers** (RUN+SELECT): lists the connected controllers and their players. Left/Right moves a controller to another player; **Default order** resets it. Changes apply straight away, with no restart, and are remembered for later games.

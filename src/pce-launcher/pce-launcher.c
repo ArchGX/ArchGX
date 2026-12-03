@@ -68,7 +68,7 @@ typedef struct { char *path; char *label; SDL_Texture *tex; int tw, th; int rece
  * games outside them go to the tab of their kind. Recent: the 5 last played. */
 enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_SET, T_N };   /* T_SET: Settings, no games */
 static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Settings" };
-#define ARCHGX_VERSION "GP2.3"
+#define ARCHGX_VERSION "GP2.4-beta1"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -477,6 +477,7 @@ static void scan_library(void)
     if (cur_tab == T_SET) {                         /* Settings: the utilities only */
         npin = 0;
         special("__PADTEST__", "Controller test");
+        special("__NETWORK__", "Network (WiFi / SSH)");
         special("__ABOUT__", "About");
         special("__REPORT__", "Save bug report");
         special("__RETROARCH__", "RetroArch (advanced)");
@@ -2572,6 +2573,281 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
     }
 }
 
+/* ------------------------------------------------------------- network */
+/* Settings > Network: WiFi and SSH (GP2.4). The work is done by
+ * /etc/gx-net.sh (status, scan, connect, wifi on|off, ssh on|off|newpass);
+ * this screen only shows it. PCE_LAUNCHER_NET replaces the script in tests. */
+#define NET_MAXAP 20
+static char net_kv[12][2][96];
+static int net_nkv;
+static struct { int sig; char ssid[64]; int secure; } net_ap[NET_MAXAP];
+static int net_nap;
+
+static const char *net_script(void) { return getenv("PCE_LAUNCHER_NET") ? getenv("PCE_LAUNCHER_NET") : "/etc/gx-net.sh"; }
+
+static void net_status(void)
+{
+    char cmd[300], line[200];
+    FILE *p;
+    snprintf(cmd, sizeof cmd, "%s status 2>/dev/null", net_script());
+    net_nkv = 0;
+    if (!(p = popen(cmd, "r"))) return;
+    while (net_nkv < 12 && fgets(line, sizeof line, p)) {
+        char *e = strchr(line, '=');
+        if (!e) continue;
+        line[strcspn(line, "\r\n")] = '\0'; *e = '\0';
+        snprintf(net_kv[net_nkv][0], sizeof net_kv[0][0], "%s", line);
+        snprintf(net_kv[net_nkv][1], sizeof net_kv[0][1], "%s", e + 1);
+        net_nkv++;
+    }
+    pclose(p);
+}
+
+static const char *net_get(const char *k)
+{
+    int i;
+    for (i = 0; i < net_nkv; i++) if (!strcmp(net_kv[i][0], k)) return net_kv[i][1];
+    return "";
+}
+
+static void net_do(const char *args)
+{
+    char cmd[300];
+    snprintf(cmd, sizeof cmd, "%s %s > /dev/null 2>&1", net_script(), args);
+    if (system(cmd) != 0) SDL_Log("network: %s failed", args);
+}
+
+static void net_scan(void)
+{
+    char cmd[300], line[200];
+    FILE *p;
+    snprintf(cmd, sizeof cmd, "%s scan 2>/dev/null", net_script());
+    net_nap = 0;
+    if (!(p = popen(cmd, "r"))) return;
+    while (net_nap < NET_MAXAP && fgets(line, sizeof line, p)) {   /* signal<TAB>flags<TAB>ssid */
+        char *f = strchr(line, '\t'), *s = f ? strchr(f + 1, '\t') : NULL;
+        if (!s) continue;
+        line[strcspn(line, "\r\n")] = '\0'; *f = '\0'; *s = '\0';
+        net_ap[net_nap].sig = atoi(line);
+        net_ap[net_nap].secure = strstr(f + 1, "WPA") || strstr(f + 1, "WEP");
+        snprintf(net_ap[net_nap].ssid, sizeof net_ap[0].ssid, "%s", s + 1);
+        net_nap++;
+    }
+    pclose(p);
+}
+
+static int net_input(void)                          /* events -> action queue */
+{
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_QUIT) quit_flag = 1;
+        if (ev.type == SDL_KEYDOWN) push(key_action(ev.key.keysym.sym));
+        if (ev.type == SDL_JOYDEVICEADDED) add_pad(ev.jdevice.which);
+        if (ev.type == SDL_JOYHATMOTION) {
+            int v = ev.jhat.value;
+            dir_event(ev.jhat.which, v & SDL_HAT_UP ? A_UP : v & SDL_HAT_DOWN ? A_DOWN : v & SDL_HAT_LEFT ? A_LEFT : v & SDL_HAT_RIGHT ? A_RIGHT : A_NONE);
+        }
+        if (ev.type == SDL_JOYAXISMOTION && ev.jaxis.axis <= 1 && (ev.jaxis.value < -16000 || ev.jaxis.value > 16000))
+            dir_event(ev.jaxis.which, ev.jaxis.axis == 1 ? (ev.jaxis.value < 0 ? A_UP : A_DOWN) : (ev.jaxis.value < 0 ? A_LEFT : A_RIGHT));
+        if (ev.type == SDL_JOYBUTTONDOWN) {
+            PadMap *m = pad_map(ev.jbutton.which);
+            int b = ev.jbutton.button;
+            if (m) push(b == m->a ? A_OK : b == m->b ? A_BACK : b == m->start ? A_RUN : b == m->select ? A_SELECT : A_NONE);
+        }
+    }
+    repeat_tick(1);
+    return pop();
+}
+
+static void net_shot(const char *shot)
+{
+    SDL_Surface *ss = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (ss && SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, ss->pixels, ss->pitch) == 0)
+        SDL_SaveBMP(ss, shot);
+    _exit(3);
+}
+
+static void net_head(SDL_Texture *bg, const char *title)
+{
+    SDL_SetRenderDrawColor(ren, 20, 22, 30, 255);
+    SDL_RenderClear(ren);
+    if (bg) { SDL_RenderCopy(ren, bg, NULL, NULL); fill(0, 0, W, H, 0, 0, 0, 160); }
+    text(f_title, title, white, W / 10, H * 6 / 100, 0);
+    fill(W / 10, H * 17 / 100, W * 8 / 10, H / 240 + 1, accent.r, accent.g, accent.b, 255);
+}
+
+/* On-screen keyboard for a WiFi password: lower case first, symbols included.
+ * Returns 1 when done (RUN or Done), 0 when cancelled. */
+static int net_keyboard(SDL_Texture *bg, const char *title, char *buf, size_t max, const char *shot)
+{
+    static const char *rows[2][5] = {
+        { "abcdefghij", "klmnopqrst", "uvwxyz0123", "456789-_.@", "!#$%&*+=?/" },
+        { "ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ0123", "456789:;,'", "\"()<>[]{}~" } };
+    static const char *spc[] = { "ABC", "Space", "Del", "Clear", "Done", "Cancel" };
+    int r = 0, c = 0, up = 0, nr = 5, ns = 6;
+    for (;;) {
+        int a, kw = W * 6 / 100, kh = H * 8 / 100, gap = W / 200, gw = 10 * kw + 9 * gap, gx = (W - gw) / 2, gy = H * 36 / 100, i, j;
+        size_t len = strlen(buf);
+        char shown[160];
+        while ((a = net_input()) != A_NONE) {
+            int key = -1;
+            if (a == A_UP) r = r > 0 ? r - 1 : nr;
+            else if (a == A_DOWN) r = r < nr ? r + 1 : 0;
+            else if (a == A_LEFT) c = (c + (r == nr ? ns : 10) - 1) % (r == nr ? ns : 10);
+            else if (a == A_RIGHT) c = (c + 1) % (r == nr ? ns : 10);
+            else if (a == A_BACK) { if (len) buf[--len] = '\0'; }
+            else if (a == A_SELECT) return 0;
+            else if (a == A_RUN) return 1;
+            else if (a == A_OK) {
+                if (r == nr) key = c;
+                else if (len + 1 < max) { buf[len] = rows[up][r][c]; buf[++len] = '\0'; }
+            }
+            if (r == nr && c >= ns) c = ns - 1;
+            if (key == 0) up = !up;
+            else if (key == 1 && len + 1 < max) { buf[len] = ' '; buf[++len] = '\0'; }
+            else if (key == 2 && len) buf[--len] = '\0';
+            else if (key == 3) { buf[0] = '\0'; len = 0; }
+            else if (key == 4) return 1;
+            else if (key == 5) return 0;
+        }
+        if (quit_flag) return 0;
+        net_head(bg, title);
+        fill(gx, H * 24 / 100, gw, H / 13, 0, 0, 0, 140);
+        snprintf(shown, sizeof shown, "%s_", buf);
+        text(f_item, shown, white, gx + W / 80, H * 24 / 100 + (H / 13 - TTF_FontHeight(f_item)) / 2, 0);
+        for (i = 0; i <= nr; i++) {
+            int n = i == nr ? ns : 10, w = i == nr ? (gw - (n - 1) * gap) / n : kw;
+            for (j = 0; j < n; j++) {
+                int x = gx + j * (w + gap), y = gy + i * (kh + gap), on = (i == r && j == c);
+                char k[8];
+                if (i == nr) snprintf(k, sizeof k, "%s", j == 0 ? (up ? "abc" : "ABC") : spc[j]);
+                else { k[0] = rows[up][i][j]; k[1] = '\0'; }
+                fill(x, y, w, kh, on ? accent.r : 60, on ? accent.g : 64, on ? accent.b : 80, on ? 255 : 200);
+                text(i == nr ? f_hint : f_item, k, on ? ink : white, x + w / 2, y + (kh - TTF_FontHeight(i == nr ? f_hint : f_item)) / 2, 1);
+            }
+        }
+        text(f_hint, "I  Type      II  Erase      RUN  Done      SELECT  Cancel", dim, W / 2, H * 91 / 100, 1);
+        SDL_RenderPresent(ren);
+        if (shot && qhead == qtail && !rep_dir) net_shot(shot);
+        SDL_Delay(15);
+    }
+}
+
+static void run_network(SDL_Texture *bg, const char *shot)
+{
+    enum { N_WIFI, N_NET, N_SSH, N_PASS, N_ROWS };
+    int sel = 0, view = 0, apsel = 0, aptop = 0, i;
+    Uint32 next = 0;
+    char note[160] = "";
+    for (;;) {
+        int a, wifi, ssh, rows = N_ROWS, row_h = H / 13, x0 = W / 10, x1 = W * 9 / 10, y0 = H * 22 / 100;
+        const char *ip, *st;
+        if (SDL_GetTicks() >= next) { net_status(); next = SDL_GetTicks() + 1500; }
+        wifi = atoi(net_get("wifi")); ssh = atoi(net_get("ssh"));
+        ip = net_get("ip"); st = net_get("state");
+        if (!ssh) rows = N_PASS;
+        if (sel >= rows) sel = rows - 1;
+        while ((a = net_input()) != A_NONE) {
+            note[0] = '\0';
+            if (view == 1) {                            /* the list of networks */
+                if (a == A_UP && net_nap) apsel = (apsel + net_nap - 1) % net_nap;
+                else if (a == A_DOWN && net_nap) apsel = (apsel + 1) % net_nap;
+                else if (a == A_BACK || a == A_SELECT) view = 0;
+                else if ((a == A_OK || a == A_RUN) && net_nap) {
+                    char psk[64] = "";
+                    int ok = 1;
+                    if (net_ap[apsel].secure) {
+                        char t[120];
+                        snprintf(t, sizeof t, "Password for %.60s", net_ap[apsel].ssid);
+                        ok = net_keyboard(bg, t, psk, sizeof psk, shot) && strlen(psk) >= 8;
+                        if (!ok && psk[0]) snprintf(note, sizeof note, "WiFi passwords have at least 8 characters");
+                    }
+                    if (ok) {
+                        setenv("GXNET_SSID", net_ap[apsel].ssid, 1); setenv("GXNET_PSK", psk, 1);
+                        net_do("connect");
+                        unsetenv("GXNET_PSK");
+                        memset(psk, 0, sizeof psk);
+                        snprintf(note, sizeof note, "Connecting to %.60s...", net_ap[apsel].ssid);
+                        next = 0; view = 0;
+                    }
+                }
+                continue;
+            }
+            if (a == A_UP) sel = (sel + rows - 1) % rows;
+            else if (a == A_DOWN) sel = (sel + 1) % rows;
+            else if (a == A_BACK || a == A_SELECT) return;
+            else if (a == A_OK || a == A_RUN || a == A_LEFT || a == A_RIGHT) {
+                if (sel == N_WIFI) { net_do(wifi ? "wifi off" : "wifi on"); next = 0; }
+                else if (sel == N_SSH) { net_do(ssh ? "ssh off" : "ssh on"); next = 0; }
+                else if (sel == N_PASS && (a == A_OK || a == A_RUN)) { net_do("ssh newpass"); next = 0; }
+                else if (sel == N_NET && (a == A_OK || a == A_RUN)) {
+                    if (!wifi) snprintf(note, sizeof note, "Switch WiFi on first");
+                    else if (strcmp(net_get("adapter"), "yes")) snprintf(note, sizeof note, "No WiFi adapter found");
+                    else {
+                        net_head(bg, "Network");
+                        text(f_item, "Looking for networks...", white, W / 2, H * 45 / 100, 1);
+                        SDL_RenderPresent(ren);
+                        net_scan(); apsel = 0; aptop = 0; view = 1;
+                        if (!net_nap) { view = 0; snprintf(note, sizeof note, "No networks found"); }
+                    }
+                }
+            }
+        }
+        if (quit_flag) return;
+        if (view == 1) {
+            int n = (H * 62 / 100) / row_h;
+            net_head(bg, "Choose a network");
+            if (apsel < aptop) aptop = apsel;
+            if (apsel >= aptop + n) aptop = apsel - n + 1;
+            for (i = 0; i < n && aptop + i < net_nap; i++) {
+                int k = aptop + i, y = y0 + i * row_h, bars = net_ap[k].sig > -55 ? 4 : net_ap[k].sig > -65 ? 3 : net_ap[k].sig > -75 ? 2 : 1, b;
+                if (k == apsel) fill(x0, y, x1 - x0, row_h - 4, accent.r, accent.g, accent.b, 255);
+                text(f_item, net_ap[k].ssid, k == apsel ? ink : white, x0 + W / 60, y + (row_h - 4 - TTF_FontHeight(f_item)) / 2, 0);
+                if (net_ap[k].secure) text(f_hint, "password", k == apsel ? ink : dim, x1 - W / 9, y + (row_h - 4 - TTF_FontHeight(f_hint)) / 2, 2);
+                for (b = 0; b < 4; b++) {                   /* signal bars */
+                    int bh = (row_h / 2) * (b + 1) / 4, bx = x1 - W / 14 + b * W / 120;
+                    fill(bx, y + row_h * 3 / 4 - bh, W / 200 + 1, bh, b < bars ? (k == apsel ? 20 : 240) : 120,
+                         b < bars ? (k == apsel ? 20 : 240) : 120, b < bars ? (k == apsel ? 30 : 240) : 130, 255);
+                }
+            }
+            text(f_hint, "I  Join      II  Back", dim, W / 2, H * 91 / 100, 1);
+        } else {
+            static const char *lab[N_ROWS] = { "WiFi", "Network", "Remote access (SSH)", "New SSH password" };
+            char val[160], info[200];
+            net_head(bg, "Network");
+            for (i = 0; i < rows; i++) {
+                int y = y0 + i * row_h, ty = y + (row_h - 4 - TTF_FontHeight(f_item)) / 2;
+                if (i == sel) fill(x0, y, x1 - x0, row_h - 4, 48, 52, 68, 255);
+                text(f_item, lab[i], i == sel ? white : dim, x0 + W / 60, ty, 0);
+                if (i == N_WIFI || i == N_SSH) { draw_switch(x1 - W / 60, y + (row_h - 4 - H / 28) / 2, i == N_WIFI ? wifi : ssh); continue; }
+                if (i == N_NET) {
+                    if (!wifi) snprintf(val, sizeof val, "-");
+                    else if (strcmp(net_get("adapter"), "yes")) snprintf(val, sizeof val, "No WiFi adapter found");
+                    else if (!strcmp(st, "COMPLETED")) snprintf(val, sizeof val, "%.40s  >", net_get("ssid"));
+                    else if (st[0] && strcmp(st, "INACTIVE") && strcmp(st, "DISCONNECTED")) snprintf(val, sizeof val, "Connecting...  >");
+                    else snprintf(val, sizeof val, "Choose  >");
+                } else snprintf(val, sizeof val, "I  Make a new one");
+                text(f_item, val, i == sel ? accent : white, x1 - W / 60, ty, 2);
+            }
+            {
+                int y = y0 + rows * row_h + H / 30;
+                if (wifi && ip[0]) { snprintf(info, sizeof info, "Connected  -  address %s", ip); text(f_item, info, white, W / 2, y, 1); y += row_h; }
+                else if (wifi && !strcmp(st, "COMPLETED")) { text(f_item, "Getting an address...", dim, W / 2, y, 1); y += row_h; }
+                if (ssh) {
+                    snprintf(info, sizeof info, "ssh root@%s      password: %s", ip[0] ? ip : "<address>", net_get("sshpass"));
+                    text(f_item, info, accent, W / 2, y, 1); y += row_h;
+                    text(f_hint, "Also works with scp and WinSCP (SCP mode). Turn it off when you don't need it.", dim, W / 2, y, 1);
+                }
+            }
+            if (note[0]) text(f_item, note, red, W / 2, H * 84 / 100, 1);
+            text(f_hint, "I  Change      II  Back", dim, W / 2, H * 91 / 100, 1);
+        }
+        SDL_RenderPresent(ren);
+        if (shot && qhead == qtail && !rep_dir && SDL_GetTicks() > 1500) net_shot(shot);
+        SDL_Delay(15);
+    }
+}
+
 /* Controller test: every connected pad with its d-pad and four buttons.
  * Hold SELECT + RUN for a second (or Escape) to leave. */
 static void run_padtest(void)
@@ -2858,6 +3134,8 @@ int main(int argc, char **argv)
                     mode = M_PLAY; opt = 0;                      /* Resume / Start new game */
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__PADTEST__")) {
                     run_padtest(); qhead = qtail = 0; held = 0;
+                } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__NETWORK__")) {
+                    run_network(bg, shot); qhead = qtail = 0; held = 0;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__ABOUT__")) {
                     mode = M_ABOUT;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__REPORT__") && usb_dev[0]) {
@@ -3186,6 +3464,7 @@ int main(int argc, char **argv)
                                    : !strcmp(games[sel].path, "__RIPCD__") ? "I / RUN  Copy the CD to the SD card (first time only) and play it"
                                    : !strcmp(games[sel].path, "__USB__") ? "I / RUN  Copy games and saves from or to the USB stick"
                                    : !strcmp(games[sel].path, "__PADTEST__") ? "I / RUN  Check that every button works"
+                                   : !strcmp(games[sel].path, "__NETWORK__") ? "I / RUN  WiFi (USB adapter) and remote access over SSH"
                                    : !strcmp(games[sel].path, "__ABOUT__") ? "I / RUN  Version and card space"
                                    : !strcmp(games[sel].path, "__REPORT__") ? (usb_dev[0] ? "I / RUN  Logs in one .zip, saved to the USB stick (no games or saves)"
                                                                                        : "I / RUN  Logs in one .zip, saved to the logs folder on the SD card")

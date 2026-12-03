@@ -856,7 +856,7 @@ copy_watched() {
 # $2 when given. Prints the file name.
 bug_report() {
 	rd=$TMP/report; rm -rf $rd; mkdir -p $rd
-	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log; do
+	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log; do
 		[ -f "$LOGD/$f" ] && tail -c 2000000 "$LOGD/$f" > "$rd/$f"
 	done
 	{
@@ -1130,6 +1130,9 @@ usb_watch() {
 	done
 }
 usb_watch &
+
+# WiFi and SSH (GP2.4): off until switched on in Settings > Network
+/etc/gx-net.sh daemon > /dev/null 2>&1 &
 
 sort_root; tidy_names
 # cart in at power-on: play it straight away (reader ~2-5 s, dump file up to ~15 s)

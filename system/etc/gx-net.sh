@@ -1,0 +1,141 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# gx-net.sh - WiFi and SSH for ArchGX (GP2.4).
+#
+#   gx-net.sh daemon        started by gx-start: brings WiFi/SSH up as set, and
+#                           starts WiFi whenever a supported dongle is plugged in
+#   gx-net.sh status        key=value lines for the Settings screen
+#   gx-net.sh scan          networks: signal<TAB>flags<TAB>ssid, strongest first
+#   gx-net.sh connect       join $GXNET_SSID with $GXNET_PSK (empty = open network)
+#   gx-net.sh wifi on|off
+#   gx-net.sh ssh on|off|newpass
+#
+# The stock kernel has no WiFi support built in. Our modules for it (built for
+# the same 4.4.159 kernel, see scripts/build-net.sh) are loaded only while WiFi
+# is on. If the console ever stops while loading them, WiFi is switched off at
+# the next start, so a bad module can't cause a boot loop.
+
+MOD=/usr/lib/archgx/modules
+D=/userdata/archgx/net            # data partition: settings, saved network
+SSHD=/userdata/archgx/ssh
+CFG=$D/net.cfg
+WPA_CONF=$D/wpa.conf
+RUN=/tmp/gx/net
+CTRL=$RUN/wpa
+LOG=/userdata/rom/logs/net.log
+DB=/usr/bin/dropbearmulti
+mkdir -p $D $SSHD $RUN 2>/dev/null
+chmod 700 $SSHD 2>/dev/null
+
+log() { echo "$(cut -d' ' -f1 /proc/uptime)s $*" >> $LOG 2>/dev/null; }
+get() { sed -n "s/^$1=//p" $CFG 2>/dev/null | tail -1; }
+put() {
+	{ grep -v "^$1=" $CFG 2>/dev/null; echo "$1=$2"; } > $CFG.new && mv $CFG.new $CFG; sync
+}
+
+iface() {                         # the first wireless interface, if any
+	for n in /sys/class/net/*; do
+		[ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue
+		echo "${n##*/}"; return
+	done
+}
+
+modules_up() {
+	grep -q '^8821au ' /proc/modules && return 0
+	if [ -f $D/loading ]; then
+		log "WiFi modules did not finish loading last time: WiFi switched off"
+		rm -f $D/loading; put wifi 0; return 1
+	fi
+	touch $D/loading; sync
+	grep -q '^cfg80211 ' /proc/modules || insmod $MOD/cfg80211.ko 2>> $LOG || { rm -f $D/loading; sync; log "cfg80211 failed to load"; return 1; }
+	insmod $MOD/8821au.ko rtw_power_mgnt=0 2>> $LOG || { rm -f $D/loading; sync; log "8821au failed to load"; return 1; }
+	rm -f $D/loading; sync
+	log "WiFi modules loaded"
+}
+
+wpa_up() {
+	i=$(iface); [ -n "$i" ] || return 1
+	[ -f $RUN/wpa.pid ] && kill -0 "$(cat $RUN/wpa.pid)" 2>/dev/null && return 0
+	[ -f $WPA_CONF ] || printf 'ctrl_interface=%s\nupdate_config=1\n' $CTRL > $WPA_CONF
+	ip link set "$i" up 2>/dev/null
+	wpa_supplicant -B -i "$i" -D nl80211 -c $WPA_CONF -C $CTRL -P $RUN/wpa.pid >> $LOG 2>&1 || { log "wpa_supplicant failed"; return 1; }
+	udhcpc -b -S -i "$i" -s /etc/gx-udhcpc.sh -p $RUN/dhcp.pid -t 0 -T 3 -A 5 > /dev/null 2>&1
+	log "WiFi up on $i"
+}
+
+wpa_down() {
+	for p in dhcp wpa; do [ -f $RUN/$p.pid ] && kill "$(cat $RUN/$p.pid)" 2>/dev/null; rm -f $RUN/$p.pid; done
+	i=$(iface); [ -n "$i" ] && { ip addr flush dev "$i" 2>/dev/null; ip link set "$i" down 2>/dev/null; }
+}
+
+ssh_up() {
+	[ -f $RUN/ssh.pid ] && kill -0 "$(cat $RUN/ssh.pid)" 2>/dev/null && return 0
+	[ -s $SSHD/password ] || newpass
+	[ -f $SSHD/ed25519_host_key ] || $DB dropbearkey -t ed25519 -f $SSHD/ed25519_host_key > /dev/null 2>&1
+	$DB dropbear -r $SSHD/ed25519_host_key -P $RUN/ssh.pid -p 22 >> $LOG 2>&1 && log "SSH on"
+}
+
+ssh_down() { [ -f $RUN/ssh.pid ] && kill "$(cat $RUN/ssh.pid)" 2>/dev/null; rm -f $RUN/ssh.pid; }
+
+newpass() {                       # 8 easy-to-read characters: xxxx-xxxx
+	p=$(tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom 2>/dev/null | head -c 8)
+	[ ${#p} -eq 8 ] || p=$(date +%s%N | md5sum | cut -c1-8)
+	echo "${p%????}-${p#????}" > $SSHD/password; chmod 600 $SSHD/password; sync
+}
+
+wcli() { wpa_cli -p $CTRL -i "$(iface)" "$@" 2>/dev/null; }
+
+case "$1" in
+daemon)
+	[ -f $RUN/daemon.pid ] && kill -0 "$(cat $RUN/daemon.pid)" 2>/dev/null && exit 0
+	echo $$ > $RUN/daemon.pid
+	[ "$(get ssh)" = 1 ] && ssh_up
+	while :; do
+		if [ "$(get wifi)" = 1 ]; then
+			# a supported dongle present (vendor:product in the driver's list)?
+			if ! grep -q '^8821au ' /proc/modules; then
+				for d in /sys/bus/usb/devices/*; do
+					[ -f "$d/idVendor" ] || continue
+					id="usb:v$(tr a-f A-F < $d/idVendor)p$(tr a-f A-F < $d/idProduct)"
+					grep -qi "^$id" /usr/share/archgx/wifi-ids.txt 2>/dev/null && { modules_up; break; }
+				done
+			fi
+			[ -n "$(iface)" ] && wpa_up
+		fi
+		sleep 3
+	done ;;
+status)
+	i=$(iface)
+	echo "wifi=$(get wifi)"
+	echo "adapter=$([ -n "$i" ] && echo yes || echo no)"
+	if [ -n "$i" ] && [ -S $CTRL/$i ]; then
+		wcli status | sed -n 's/^wpa_state=/state=/p; s/^ssid=/ssid=/p'
+	fi
+	[ -n "$i" ] && echo "ip=$(ip -4 addr show "$i" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"
+	echo "ssh=$(get ssh)"
+	[ "$(get ssh)" = 1 ] && echo "sshpass=$(cat $SSHD/password 2>/dev/null)" ;;
+scan)
+	wcli scan > /dev/null; sleep 4
+	wcli scan_results | sed 1d | awk -F '\t' '$5 != "" { print $3 "\t" $4 "\t" $5 }' | sort -t "$(printf '\t')" -k1,1nr |
+		awk -F '\t' '!seen[$3]++' | head -20 ;;
+connect)
+	[ -n "$GXNET_SSID" ] || exit 1
+	hex=$(printf %s "$GXNET_SSID" | hexdump -v -e '/1 "%02x"')
+	{
+		printf 'ctrl_interface=%s\nupdate_config=1\n\nnetwork={\n\tssid=%s\n\tscan_ssid=1\n' $CTRL "$hex"
+		if [ -n "$GXNET_PSK" ]; then printf '\tpsk="%s"\n' "$GXNET_PSK"; else printf '\tkey_mgmt=NONE\n'; fi
+		printf '}\n'
+	} > $WPA_CONF.new && chmod 600 $WPA_CONF.new && mv $WPA_CONF.new $WPA_CONF; sync
+	log "joining \"$GXNET_SSID\""
+	if [ -S $CTRL/"$(iface)" ]; then wcli reconfigure > /dev/null; else wpa_up; fi ;;
+wifi)
+	if [ "$2" = on ]; then put wifi 1; modules_up && wpa_up
+	else put wifi 0; wpa_down; log "WiFi off"; fi ;;
+ssh)
+	case "$2" in
+	on) put ssh 1; ssh_up ;;
+	off) put ssh 0; ssh_down; log "SSH off" ;;
+	newpass) newpass; log "new SSH password" ;;
+	esac ;;
+*) echo "usage: $0 daemon|status|scan|connect|wifi on|off|ssh on|off|newpass" >&2; exit 1 ;;
+esac

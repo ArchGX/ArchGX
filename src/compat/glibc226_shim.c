@@ -14,6 +14,11 @@ unsigned long long __isoc23_strtoull(const char *s, char **e, int b) { return st
 int __isoc23_vsscanf(const char *s, const char *f, va_list a) { return vsscanf(s, f, a); }
 int __isoc23_sscanf(const char *s, const char *f, ...)
 { va_list a; int r; va_start(a, f); r = vsscanf(s, f, a); va_end(a); return r; }
+int __isoc23_vfscanf(FILE *s, const char *f, va_list a) { return vfscanf(s, f, a); }
+int __isoc23_fscanf(FILE *s, const char *f, ...)
+{ va_list a; int r; va_start(a, f); r = vfscanf(s, f, a); va_end(a); return r; }
+int __isoc23_scanf(const char *f, ...)
+{ va_list a; int r; va_start(a, f); r = vfscanf(stdin, f, a); va_end(a); return r; }
 
 /* glibc 2.33 made stat64/fstat64/lstat64 real functions; 2.26 only has the
  * __xstat64 family (_STAT_VER 3 on ARM). glibc 2.28 added fcntl64; 2.26's
@@ -70,3 +75,4 @@ uint32_t arc4random_uniform(uint32_t b)
 extern int ioctl(int, unsigned long, ...);
 int __ioctl_time64(int fd, unsigned long req, ...)
 { va_list a; void *arg; va_start(a, req); arg = va_arg(a, void *); va_end(a); return ioctl(fd, req, arg); }
+
