@@ -90,6 +90,7 @@ rcS ─► Weston ─► gx-start.sh ─┬─► pce-launcher           (Game L
 
 **Options**
 - Options are stored in `archgx-settings.cfg` on the card.
+- The Controllers page reads `/tmp/gx/ra-pads` and writes the new order (`order=vid:pid:n,...`) to `ra-set` at each change; it is also saved in `archgx-settings.cfg`. USB pads with no RetroArch profile get `autoconfig/archgx-<vid>-<pid>.cfg`, made by the library from SDL's controller database.
 - When you leave the Options screen, the menu writes `/tmp/gx/ra-set`, which the RetroArch patch applies live. Applying once per visit matters: several video re-inits in quick succession crashed RetroArch on this driver.
 - At launch, `gx-start.sh` writes the same settings as an appended RetroArch config.
 
@@ -114,7 +115,7 @@ RetroArch v1.7.4 plus [`retroarch/0001-archgx-retron-gx.patch`](../retroarch/000
 
 | File | Change |
 |---|---|
-| `retroarch.c` | Every 30 frames: reads the front switch (`/sys/devices/platform/adc-vol/ratio`, `0` = 4:3, `1` = 16:9) and applies changes live; re-reads `/tmp/gx/ra-set` when it changes (aspect, video filter, smoothing, volume, the `pce_nospritelimit` core option, turbo) |
+| `retroarch.c` | Every 30 frames: reads the front switch (`/sys/devices/platform/adc-vol/ratio`, `0` = 4:3, `1` = 16:9) and applies changes live; re-reads `/tmp/gx/ra-set` when it changes (aspect, video filter, smoothing, volume, the `pce_nospritelimit` core option, turbo, controller `order`); gives out players (`input_joypad_map`) from that order, USB pads before the console ports, whenever controllers change, and lists them in `/tmp/gx/ra-pads` for the in-game Controllers page |
 | `input/input_driver.c` | Turbo for I and II (2 frames pressed, 2 released) |
 | `command.c` | Makes the stdin command interface work in builds without networking. Upstream 1.7.4 left stdin blocking and parsed commands only with `HAVE_NETWORKING` |
 | `gfx/video_filters/archgx_scanlines.c` | Scanline filter: doubles the height, darkens every second line |

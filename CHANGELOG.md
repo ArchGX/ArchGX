@@ -1,5 +1,12 @@
 # Changelog
 
+## GP2.3: choose which controller is which player
+
+- **In-game menu → Controllers** (RUN+SELECT): lists the connected controllers and their players. Left/Right moves a controller to another player; **Default order** resets it. Changes apply straight away, with no restart, and are remembered for later games.
+- **USB pads are player 1 by default.** Before, the console's two controller ports always took players 1 and 2, even when empty, so a USB pad was player 3 and did nothing in one-player games. Now USB pads come first, then the console ports.
+- **USB pads with no RetroArch profile** get one made automatically from SDL's controller database the first time they are seen in the library, so they work in games and can open the RUN+SELECT menu.
+- A controller plugged in during a game gets a player straight away; the saved order applies whenever its controllers are connected.
+
 ## GP2.2: fix for menus scrolling by themselves
 
 - **Fix ([#5](https://github.com/ArchGX/ArchGX/issues/5)):** on some consoles, an empty controller port reads as Up held forever. GP2's hold-to-scroll then scrolled the menus up on their own when no TurboGrafx pad was plugged in (with no controller, or only a USB one). A pad's d-pad is now used only once it has been seen centred, which a real controller is as soon as you let go, and an empty port stuck on a direction never is. Hold-to-scroll works as before.

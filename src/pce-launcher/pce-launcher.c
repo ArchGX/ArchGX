@@ -68,7 +68,7 @@ typedef struct { char *path; char *label; SDL_Texture *tex; int tw, th; int rece
  * games outside them go to the tab of their kind. Recent: the 5 last played. */
 enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_SET, T_N };   /* T_SET: Settings, no games */
 static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Settings" };
-#define ARCHGX_VERSION "GP2.2"
+#define ARCHGX_VERSION "GP2.3"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -980,6 +980,58 @@ static PadMap lookup_pad(const char *name, int vid, int pid)
     return best;
 }
 
+/* A USB pad RetroArch has no profile for does nothing in games. SDL knows the
+ * layout of most pads, so write a RetroArch profile from it (once per pad
+ * model; RetroArch matches it by vendor:product). Buttons, hats and axes are
+ * numbered the same way by SDL and by RetroArch's udev driver on Linux. */
+#define AUTOCONF_STORE "/userdata/retroarch_org/autoconfig"
+static void bind_str(SDL_GameControllerButtonBind b, int neg, char *key, const char *name, char *out, size_t n)
+{
+    size_t l = strlen(out);
+    if (b.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON)
+        snprintf(out + l, n - l, "%s_btn = \"%d\"\n", key, b.value.button);
+    else if (b.bindType == SDL_CONTROLLER_BINDTYPE_HAT)
+        snprintf(out + l, n - l, "%s_btn = \"h%d%s\"\n", key, b.value.hat.hat,
+                 b.value.hat.hat_mask & 1 ? "up" : b.value.hat.hat_mask & 4 ? "down" : b.value.hat.hat_mask & 8 ? "left" : "right");
+    else if (b.bindType == SDL_CONTROLLER_BINDTYPE_AXIS)
+        snprintf(out + l, n - l, "%s_axis = \"%c%d\"\n", key, neg ? '-' : '+', b.value.axis);
+    (void)name;
+}
+
+static int make_profile(int index, const char *name, int vid, int pid)
+{
+    static const struct { int b, neg; const char *key; } m[] = {
+        { SDL_CONTROLLER_BUTTON_B, 0, "input_a" },  { SDL_CONTROLLER_BUTTON_A, 0, "input_b" },   /* I = right, II = bottom */
+        { SDL_CONTROLLER_BUTTON_Y, 0, "input_x" },  { SDL_CONTROLLER_BUTTON_X, 0, "input_y" },
+        { SDL_CONTROLLER_BUTTON_BACK, 0, "input_select" }, { SDL_CONTROLLER_BUTTON_START, 0, "input_start" },
+        { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 0, "input_l" }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0, "input_r" },
+        { SDL_CONTROLLER_BUTTON_DPAD_UP, 1, "input_up" }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0, "input_down" },
+        { SDL_CONTROLLER_BUTTON_DPAD_LEFT, 1, "input_left" }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 0, "input_right" },
+    };
+    char body[2048], path[300];
+    const char *dirs[2] = { AUTOCONF_DIR, AUTOCONF_STORE };
+    SDL_GameController *gc;
+    unsigned k;
+    int ok = 0;
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    if (!SDL_IsGameController(index) || !(gc = SDL_GameControllerOpen(index))) return 0;
+    snprintf(body, sizeof body,
+             "# made by ArchGX from SDL's controller database (%s)\n"
+             "input_driver = \"udev\"\ninput_device = \"%s\"\ninput_device_display_name = \"%s\"\n"
+             "input_vendor_id = \"%d\"\ninput_product_id = \"%d\"\n",
+             SDL_GameControllerName(gc) ? SDL_GameControllerName(gc) : "?", name, name, vid, pid);
+    for (k = 0; k < sizeof m / sizeof m[0]; k++)
+        bind_str(SDL_GameControllerGetBindForButton(gc, m[k].b), m[k].neg, (char *)m[k].key, name, body, sizeof body);
+    SDL_GameControllerClose(gc);
+    for (k = 0; k < 2; k++) {
+        FILE *f;
+        snprintf(path, sizeof path, "%s/archgx-%04x-%04x.cfg", dirs[k], vid, pid);
+        if ((f = fopen(path, "w"))) { fputs(body, f); fclose(f); ok = 1; }
+    }
+    SDL_Log("pad \"%s\" %04x:%04x had no RetroArch profile: wrote archgx-%04x-%04x.cfg", name, vid, pid, vid, pid);
+    return ok;
+}
+
 #define MAX_PADS 8
 /* trusted: the d-pad has been seen centred since the pad appeared. Some cart
  * readers report an EMPTY controller port as Up held forever (GitHub #5); such
@@ -999,6 +1051,10 @@ static void add_pad(int index)
     pads[npads].id = SDL_JoystickInstanceID(j);
     pads[npads].trusted = 0; pads[npads].fake = 0;
     pads[npads].map = lookup_pad(SDL_JoystickName(j), SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j));
+    if (pads[npads].map.a < 0 && SDL_JoystickGetVendor(j) > 0 && SDL_JoystickGetVendor(j) != 0x2e25
+        && make_profile(index, SDL_JoystickName(j) ? SDL_JoystickName(j) : "USB controller",
+                        SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j)))
+        pads[npads].map = lookup_pad(SDL_JoystickName(j), SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j));
     SDL_Log("pad %d: \"%s\" %04x:%04x I=%d II=%d run=%d select=%d", npads, SDL_JoystickName(j),
             SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j),
             pads[npads].map.a, pads[npads].map.b, pads[npads].map.start, pads[npads].map.select);
@@ -1379,6 +1435,7 @@ static const char *opt_key[OPT_N] = { "aspect", "filter", "smooth", "palette", "
 static const int opt_max[OPT_N] = { 1, NFILTERS - 1, 1, 1, 10, 1, 1, 1 };
 static int opt_val[OPT_N] = { 0, 0, 0, 0, 10, 0, 0, 0 };
 static int opt_switch = -1;                    /* switch position when last seen */
+static char opt_order[256];                    /* controller order: "vid:pid:n,..." (empty = USB pads first) */
 static int opt_dirty;                          /* changed in Options, not yet applied */
 /* CRT phosphor was removed in S2g-2: far too slow on this CPU. An old
  * "filter=phosphor" setting simply reads as Off. */
@@ -1419,6 +1476,7 @@ static void settings_load(void)
             }
         }
         if (!strncmp(line, "switch=", 7)) opt_switch = atoi(line + 7);
+        if (!strncmp(line, "order=", 6)) snprintf(opt_order, sizeof opt_order, "%s", line + 6);
     }
     fclose(f);
 }
@@ -1436,6 +1494,7 @@ static void settings_save(void)
             else fprintf(f, "%s=%d\n", opt_key[i], opt_val[i]);
         }
         fprintf(f, "switch=%d\n", opt_switch);
+        fprintf(f, "order=%s\n", opt_order);
         fclose(f);
         rename(tmp, ig_settings);
     }
@@ -1446,6 +1505,7 @@ static void settings_save(void)
                 opt_val[OPT_ASPECT], filter_files[opt_val[OPT_FILTER]], opt_val[OPT_SMOOTH],
                 vol == 0 ? -80 : (vol - 10) * 3, opt_val[OPT_FLICKER], opt_val[OPT_TURBO1], opt_val[OPT_TURBO2],
                 opt_val[OPT_PALETTE]);
+        fprintf(f, "order=%s\n", opt_order);
         fclose(f);
         rename(tmp, RA_SET);
     }
@@ -1609,10 +1669,57 @@ static void ig_wait_release(void)
 }
 
 /* ---- drawing ---- */
-enum { IG_RESUME, IG_SAVE, IG_LOAD, IG_REWIND, IG_SHOT, IG_OPTIONS, IG_RESTART, IG_RA, IG_QUIT, IG_N };
+/* ---- controllers: which controller is which player ----
+ * Our RetroArch patch gives out the players and lists them in /tmp/gx/ra-pads
+ * ("player<TAB>vid:pid:n<TAB>name", in player order). The menu moves a
+ * controller up or down that list and sends the new order back ("order=" in
+ * ra-set); RetroArch applies it at once, and it is remembered for later games. */
+#define RA_PADS GX_TMP "/ra-pads"
+#define MAX_CTL 8
+static struct { char id[24], name[80]; } ctl[MAX_CTL];
+static int nctl;
+
+static void ctl_load(void)
+{
+    char line[200];
+    FILE *f = fopen(getenv("PCE_LAUNCHER_PADS") ? getenv("PCE_LAUNCHER_PADS") : RA_PADS, "r");
+    nctl = 0;
+    if (!f) return;
+    while (nctl < MAX_CTL && fgets(line, sizeof line, f)) {
+        char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        if (!b) continue;
+        line[strcspn(line, "\r\n")] = '\0';
+        *b = '\0';
+        snprintf(ctl[nctl].id, sizeof ctl[nctl].id, "%s", a + 1);
+        snprintf(ctl[nctl].name, sizeof ctl[nctl].name, "%s", b + 1);
+        nctl++;
+    }
+    fclose(f);
+}
+
+static void ctl_label(int i, char *out, size_t n)
+{
+    if (!strncmp(ctl[i].id, "2e25:988c:", 10))       /* the console's ports (cart reader) */
+        snprintf(out, n, "TurboGrafx port %s", ctl[i].id + 10);
+    else snprintf(out, n, "%.26s (USB)", ctl[i].name[0] ? ctl[i].name : "USB controller");
+}
+
+static void ctl_send(void)                         /* the current list becomes the wanted order */
+{
+    int i;
+    opt_order[0] = '\0';
+    for (i = 0; i < nctl; i++) {
+        if (i) strncat(opt_order, ",", sizeof opt_order - strlen(opt_order) - 1);
+        strncat(opt_order, ctl[i].id, sizeof opt_order - strlen(opt_order) - 1);
+    }
+    settings_save();
+    ig_log("controller order: %s", opt_order);
+}
+
+enum { IG_RESUME, IG_SAVE, IG_LOAD, IG_REWIND, IG_SHOT, IG_OPTIONS, IG_CONTROLS, IG_RESTART, IG_RA, IG_QUIT, IG_N };
 static const char *ig_items[IG_N] = { "Resume", "Save State", "Load State", "Rewind", "Screenshot", "Options",
-                                      "Restart Game", "RetroArch Menu", "Quit Game" };
-enum { IGM_MAIN, IGM_TILES, IGM_OPTIONS, IGM_CONFIRM };
+                                      "Controllers", "Restart Game", "RetroArch Menu", "Quit Game" };
+enum { IGM_MAIN, IGM_TILES, IGM_OPTIONS, IGM_CONFIRM, IGM_CONTROLS };
 
 static void box(int pw, int ph, int *px, int *py)
 {
@@ -1696,6 +1803,25 @@ static void ig_draw(int mode, int sel, int tmode, int tsel, int cwhat, int csel,
             text(f_item, val, i == sel ? accent : white, rx, y, 2);
         }
         text(f_hint, "Left / Right  Change      II  Back", dim, W / 2, py + ph + H / 40, 1);
+    } else if (mode == IGM_CONTROLS) {
+        int rh = H / 13, lx, rx, rows = nctl ? nctl + 1 : 0;
+        pw = W * 70 / 100; ph = H * 13 / 100 + rh * (rows < 2 ? 2 : rows);
+        box(pw, ph, &px, &py);
+        lx = px + pw / 14; rx = px + pw - pw / 14;
+        text(f_item, "Controllers", accent, W / 2, py + H / 34, 1);
+        if (!nctl) text(f_hint, "No controllers found", dim, W / 2, py + H * 11 / 100, 1);
+        for (i = 0; i < rows; i++) {
+            int y = py + H * 10 / 100 + i * rh;
+            char lab[96], pl[16];
+            if (i == sel) fill(px + pw / 30, y - rh / 12, pw - pw / 15, rh * 9 / 10, 48, 52, 68, 255);
+            if (i == nctl) { text(f_item, "Default order (USB first)", i == sel ? white : dim, lx, y, 0); continue; }
+            snprintf(pl, sizeof pl, "Player %d", i + 1);
+            text(f_item, pl, i == sel ? accent : dim, lx, y, 0);
+            ctl_label(i, lab, sizeof lab);
+            text(f_item, lab, i == sel ? white : dim, rx, y, 2);
+        }
+        text(f_hint, sel < nctl ? "Left / Right  Change player      II  Back" : "I  Reset      II  Back",
+             dim, W / 2, py + ph + H / 40, 1);
     } else {
         static const char *opts[2] = { "Yes", "No" };
         pw = W * 50 / 100; ph = H * 30 / 100;
@@ -1760,7 +1886,14 @@ static int ig_menu(const char *title)
     while (result < 0 && !quit_flag) {
         SDL_Event ev;
         Uint32 now;
-        ig_draw(mode, mode == IGM_OPTIONS ? osel : sel, tmode, tsel, cwhat, csel, title, NULL);
+        if (mode == IGM_CONTROLS) {                     /* controllers plugged in or out */
+            static Uint32 last_ctl;
+            if (SDL_GetTicks() - last_ctl > 1000) {
+                last_ctl = SDL_GetTicks(); ctl_load();
+                if (osel > nctl) osel = nctl;
+            }
+        }
+        ig_draw(mode, mode == IGM_OPTIONS || mode == IGM_CONTROLS ? osel : sel, tmode, tsel, cwhat, csel, title, NULL);
         if (SDL_WaitEventTimeout(&ev, rep_dir ? 15 : 50)) {
             do {
                 switch (ev.type) {
@@ -1789,7 +1922,7 @@ static int ig_menu(const char *title)
         repeat_tick(1); (void)held; (void)repeat_at;
         if (getenv("PCE_LAUNCHER_SHOT") && qhead == qtail && !rep_dir) {   /* test hook: screenshot, exit */
             SDL_Surface *ss;
-            ig_draw(mode, mode == IGM_OPTIONS ? osel : sel, tmode, tsel, cwhat, csel, title, NULL);
+            ig_draw(mode, mode == IGM_OPTIONS || mode == IGM_CONTROLS ? osel : sel, tmode, tsel, cwhat, csel, title, NULL);
             ss = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
             if (ss && SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, ss->pixels, ss->pitch) == 0)
                 SDL_SaveBMP(ss, getenv("PCE_LAUNCHER_SHOT"));
@@ -1809,6 +1942,7 @@ static int ig_menu(const char *title)
                             for (k = 0; k < ntiles; k++) if (tiles[k].when > best) { best = tiles[k].when; tsel = k; }
                         }
                     } else if (sel == IG_OPTIONS) { mode = IGM_OPTIONS; settings_follow_switch(); }
+                    else if (sel == IG_CONTROLS) { mode = IGM_CONTROLS; ctl_load(); osel = 0; }
                     else if (sel == IG_RESTART || sel == IG_QUIT) { mode = IGM_CONFIRM; cwhat = sel; csel = 1; }
                     else result = sel;
                 }
@@ -1825,6 +1959,24 @@ static int ig_menu(const char *title)
                 else if (a == A_LEFT) opt_change(osel, -1);
                 else if (a == A_RIGHT || a == A_OK) opt_change(osel, +1);
                 else if (a == A_BACK) { mode = IGM_MAIN; if (opt_dirty) { settings_save(); opt_dirty = 0; ig_log("%s", "options applied"); } }
+            } else if (mode == IGM_CONTROLS) {
+                int rows = nctl ? nctl + 1 : 0;
+                if (a == A_BACK) mode = IGM_MAIN;
+                else if (!rows) ;
+                else if (a == A_UP) osel = (osel + rows - 1) % rows;
+                else if (a == A_DOWN) osel = (osel + 1) % rows;
+                else if ((a == A_LEFT || a == A_RIGHT) && osel < nctl) {
+                    int to = osel + (a == A_LEFT ? -1 : 1);   /* Left = lower player number */
+                    if (to >= 0 && to < nctl) {
+                        char t[sizeof ctl[0]];
+                        memcpy(t, &ctl[osel], sizeof t); memcpy(&ctl[osel], &ctl[to], sizeof t); memcpy(&ctl[to], t, sizeof t);
+                        osel = to;
+                        ctl_send();
+                    }
+                } else if (a == A_OK && osel == nctl) {
+                    opt_order[0] = '\0'; settings_save(); ig_log("%s", "controller order: default");
+                    SDL_Delay(1200); ctl_load();               /* RetroArch re-lists them */
+                }
             } else {
                 if (a == A_LEFT || a == A_RIGHT) csel ^= 1;
                 else if (a == A_BACK) mode = IGM_MAIN;

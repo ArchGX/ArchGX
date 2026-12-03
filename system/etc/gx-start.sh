@@ -364,6 +364,9 @@ show_error() { log "error: $1"; status_show "$1" "$2" "" error; sleep 3; status_
 # persistent store after every session (a stock copy is kept once).
 # Recovery from a PC: create an empty file "reset-retroarch-settings" on the card.
 persist_ra() {
+	# players are given out per game by our RetroArch patch (Controllers page);
+	# keep the stored config at the stock order so it never piles up
+	[ -f "$RA_DIR/retroarch.cfg" ] && sed -i -e 's/^input_player1_joypad_index = .*/input_player1_joypad_index = "0"/' -e 's/^input_player2_joypad_index = .*/input_player2_joypad_index = "1"/' -e 's/^input_player3_joypad_index = .*/input_player3_joypad_index = "2"/' -e 's/^input_player4_joypad_index = .*/input_player4_joypad_index = "3"/' -e 's/^input_player5_joypad_index = .*/input_player5_joypad_index = "4"/' "$RA_DIR/retroarch.cfg"
 	for f in retroarch.cfg retroarch-core-options.cfg; do
 		[ -f "$RA_DIR/$f" ] || continue
 		[ -f "$RA_STORE/$f.stock" ] || cp "$RA_STORE/$f" "$RA_STORE/$f.stock" 2>/dev/null
@@ -417,7 +420,7 @@ apply_settings() {
 	core_opt pce_nospritelimit "$spr"; core_opt sgx_nospritelimit "$spr"
 	[ "$(setting palette 0)" = 1 ] && pal=Composite || pal=RGB
 	core_opt pce_fast_palette "$pal"; core_opt sgx_palette "$pal"
-	printf 'turbo1=%s\nturbo2=%s\n' "$(setting turbo1 0)" "$(setting turbo2 0)" > $TMP/ra-set
+	printf 'turbo1=%s\nturbo2=%s\norder=%s\n' "$(setting turbo1 0)" "$(setting turbo2 0)" "$(setting order '')" > $TMP/ra-set
 	log "settings: aspect=$aspect filter=${filt##*/} smooth=$smooth volume=$vol flicker=$spr palette=$pal turbo=$(setting turbo1 0)/$(setting turbo2 0)"
 }
 
