@@ -856,7 +856,7 @@ copy_watched() {
 # $2 when given. Prints the file name.
 bug_report() {
 	rd=$TMP/report; rm -rf $rd; mkdir -p $rd
-	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc; do
+	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log; do
 		[ -f "$LOGD/$f" ] && tail -c 2000000 "$LOGD/$f" > "$rd/$f"
 	done
 	{
@@ -867,6 +867,8 @@ bug_report() {
 		echo; echo "== archgx-settings.cfg"; cat "$SETTINGS" 2>/dev/null
 		echo; echo "== USB devices"; for d in "$SYS"/bus/usb/devices/*; do
 			[ -f "$d/idVendor" ] && echo "$(basename "$d") $(cat "$d/idVendor"):$(cat "$d/idProduct") $(cat "$d/product" 2>/dev/null)"; done
+		echo; echo "== USB tree now"; usb_tree "at report"
+		echo; echo "== kernel"; uname -a; echo "loaded modules:"; cat /proc/modules 2>/dev/null
 		echo; echo "== processes"; ps 2>/dev/null
 		echo; echo "== kernel messages (last 300)"; dmesg 2>/dev/null | tail -300
 	} > $rd/system.txt 2>&1
@@ -1086,7 +1088,32 @@ usb_list() {
 		echo "${d##*/} $(cat "$d/idVendor"):$(cat "$d/idProduct") $(cat "$d/speed" 2>/dev/null)M $(cat "$d/manufacturer" 2>/dev/null) $(cat "$d/product" 2>/dev/null)"
 	done | sort
 }
+# Detailed USB tree (read-only, for the reader board work): where each device
+# sits (bus-port path), its speed and driver, and how many ports every hub has
+# (root hubs included). A snapshot goes to logs/usb-tree.log at boot and at
+# every change, so plugging a stick into each port in turn maps the ports.
+usb_tree() {
+	echo "== $(cut -d' ' -f1 /proc/uptime)s $1"
+	for d in $SYS/bus/usb/devices/*; do
+		[ -f "$d/idVendor" ] || continue
+		n=${d##*/}; mc=$(cat "$d/maxchild" 2>/dev/null)
+		drv=$(for i in "$d"/$n:*; do [ -e "$i/driver" ] && basename "$(readlink "$i/driver")"; done 2>/dev/null | sort -u | tr '\n' ' ')
+		printf '%-10s bus=%s port=%s %s:%s %sM usb%s class=%s' "$n" "$(cat "$d/busnum" 2>/dev/null)" "$(cat "$d/devpath" 2>/dev/null)" \
+			"$(cat "$d/idVendor")" "$(cat "$d/idProduct")" "$(cat "$d/speed" 2>/dev/null)" "$(cat "$d/version" 2>/dev/null | tr -d ' ')" "$(cat "$d/bDeviceClass" 2>/dev/null)"
+		[ "${mc:-0}" -gt 0 ] && printf ' HUB ports=%s' "$mc"
+		printf ' drivers=[%s] "%s %s"\n' "${drv% }" "$(cat "$d/manufacturer" 2>/dev/null)" "$(cat "$d/product" 2>/dev/null)"
+		if [ "${mc:-0}" -gt 0 ]; then        # each port of this hub: used or empty
+			k=1; while [ $k -le $mc ]; do
+				case $n in usb*) c=${n#usb}-$k ;; *) c=$n.$k ;; esac
+				[ -e "$SYS/bus/usb/devices/$c" ] && st="-> $c" || st="empty"
+				echo "             port $k: $st"; k=$((k + 1))
+			done
+		fi
+	done
+}
 usb_watch() {
+	t=$LOGD/usb-tree.log; [ -f "$t" ] && [ "$(stat -c %s "$t")" -gt 262144 ] && mv "$t" "$t.old"
+	{ echo "==== boot: $(cat /etc/archgx-release 2>/dev/null), kernel $(uname -r)"; usb_tree "devices at boot"; } >> "$t"
 	u=$LOGD/usb.log; [ -f "$u" ] && [ "$(stat -c %s "$u")" -gt 131072 ] && mv "$u" "$u.old"
 	prev=$TMP/usb.prev; usb_list > $prev
 	{ echo "$(cut -d' ' -f1 /proc/uptime)s ---- boot, devices present:"; sed 's/^/   /' $prev; } >> "$u"; sync
@@ -1096,7 +1123,8 @@ usb_watch() {
 		usb_list > $TMP/usb.now
 		if ! cmp -s $prev $TMP/usb.now; then
 			t=$(cut -d' ' -f1 /proc/uptime)
-			{ grep -vxF -f $prev $TMP/usb.now | sed "s/^/${t}s + /"; grep -vxF -f $TMP/usb.now $prev | sed "s/^/${t}s - /"; } >> "$u"; sync
+			{ grep -vxF -f $prev $TMP/usb.now | sed "s/^/${t}s + /"; grep -vxF -f $TMP/usb.now $prev | sed "s/^/${t}s - /"; } >> "$u"
+			sleep 1; usb_tree "after a change" >> $LOGD/usb-tree.log; sync
 			mv $TMP/usb.now $prev
 		fi
 	done
