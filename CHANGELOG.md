@@ -1,5 +1,9 @@
 # Changelog
 
+## GP2.4-beta2: RetroBlaster flash carts
+
+- RetroBlaster RBV1 flash HuCards (MX29F800) can be written, backed up and erased like Guinea Pig Games flash carts. Needs GX Reader firmware 1.1.1. The menu shows "MX29F800 (RetroBlaster)". Writing always erases the whole cart on these.
+
 ## GP2.4-beta1: flash carts (GX Reader upgrade board)
 
 Private test build. Needs the GX Reader upgrade board (firmware 1.1.0 or later); with the console's own reader nothing changes.

@@ -4,7 +4,7 @@
  * gx-cart - talk to the GX Reader upgrade board (protocol v1) from the console.
  *
  *   gx-cart info                 board, firmware and cart
- *   gx-cart id                   "flash <state> <mfr> <dev> <size> <wiring>"
+ *   gx-cart id                   "flash <state> <mfr> <dev> <size> <reversed|straight> <gpg|retroblaster>"
  *   gx-cart dump <out>           save the cart
  *   gx-cart write <rom>          erase + program + verify a flash cart, then refresh
  *   gx-cart verify <rom>         compare a flash cart with a ROM file
@@ -174,7 +174,8 @@ int main(int argc, char **argv)
 
     st = flash_id(&mfr, &dev, &size, &wiring);
     if (!strcmp(cmd, "id")) {
-        printf("flash %d %02x %02x %u %s\n", st, mfr, dev, size, wiring ? "reversed" : "straight");
+        printf("flash %d %02x %02x %u %s %s\n", st, mfr, dev, size, wiring & 1 ? "reversed" : "straight",
+               wiring & 2 ? "retroblaster" : "gpg");
         return st == 1 ? 0 : 3;
     }
     if (st != 1) { fprintf(stderr, "gx-cart: not a flash cart\n"); return 3; }
@@ -200,7 +201,7 @@ int main(int argc, char **argv)
         len = cart_image(rom, n, img, size);
         if (!strcmp(cmd, "write")) {
             printf("progress erase 0\n");
-            if (len >= size / 2) {
+            if (len >= size / 2 || (wiring & 2)) {            /* RetroBlaster: chip erase only */
                 if (cout(C_ERASE_CHIP, NULL, 0, 0) != 0) return 1;
                 wait_job("erase", 0);
             } else {

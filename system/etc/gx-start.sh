@@ -662,9 +662,10 @@ flash_info() {
 	fl_size=$5
 	case "$3$4" in
 	01d5) fl_chip=AM29F080 ;; 20f1) fl_chip=M29F080 ;; 01a4) fl_chip=AM29F040 ;;
-	c2a4) fl_chip=MX29F040 ;; bfb7) fl_chip=SST39SF040 ;; *) fl_chip="Flash $3/$4" ;;
+	c2a4) fl_chip=MX29F040 ;; bfb7) fl_chip=SST39SF040 ;; c2d6|c258) fl_chip=MX29F800 ;; *) fl_chip="Flash $3/$4" ;;
 	esac
-	log "cart: flash cart $fl_chip ($((fl_size / 1024)) KB, $6 wiring)"
+	[ "$7" = retroblaster ] && fl_chip="$fl_chip (RetroBlaster)"
+	log "cart: flash cart $fl_chip ($((fl_size / 1024)) KB, $6 wiring, ${7:-gpg} cart)"
 }
 cart_blank() { [ "$(head -c 8192 "$CART_FILE" 2>/dev/null | tr -d '\377' | wc -c)" -eq 0 ]; }
 size_text() { [ $(($1 % 1048576)) = 0 ] && echo "$(($1 / 1048576)) MB" || echo "$(($1 / 1024)) KB"; }
