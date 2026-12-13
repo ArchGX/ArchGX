@@ -39,6 +39,7 @@ cp_lib "usr/lib/libSDL2_image-2.0.so.0*" libSDL2_image.so
 cp_lib "usr/lib/libSDL2_ttf-2.0.so.0*"  libSDL2_ttf.so
 cp_lib "usr/lib/libasound.so.2*"        libasound.so
 cp_lib "usr/lib/libpulse.so.0*"         libpulse.so
+cp_lib "usr/lib/libusb-1.0.so.0*"       libusb-1.0.so   # gx-cart
 for l in dl:2 m:6 pthread:0 rt:1; do ln -sf "lib${l%%:*}.so.${l#*:}" "$OUT/lib/lib${l%%:*}.so"; done
 NONSHARED=$(arm-linux-gnueabihf-gcc -print-file-name=libc_nonshared.a)
 cat > "$OUT/lib/libc.so" <<EOF
@@ -62,12 +63,13 @@ cp "$SDL"/include/*.h "$OUT/inc/SDL2/"
 cp "$IMG/SDL_image.h" "$TTF/SDL_ttf.h" "$OUT/inc/SDL2/"
 
 if [ -z "${DEB_INCLUDE:-}" ]; then
-	( cd "$WORK" && apt-get download libasound2-dev libpulse-dev libudev-dev )
+	( cd "$WORK" && apt-get download libasound2-dev libpulse-dev libudev-dev libusb-1.0-0-dev )
 	for d in "$WORK"/*.deb; do dpkg-deb -x "$d" "$WORK/deb"; done
 	DEB_INCLUDE=$WORK/deb/usr/include
 fi
 cp -r "$DEB_INCLUDE/alsa" "$DEB_INCLUDE/pulse" "$OUT/inc/"
 cp "$DEB_INCLUDE/libudev.h" "$OUT/inc/"
+cp -r "$DEB_INCLUDE/libusb-1.0" "$OUT/inc/"
 printf '#include <alsa/asoundlib.h>\n' > "$OUT/inc/sys/asoundlib.h"
 
 echo "sysroot ready: $OUT"

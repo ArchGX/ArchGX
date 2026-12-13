@@ -1,5 +1,14 @@
 # Changelog
 
+## GP2.4-beta1: flash carts (GX Reader upgrade board)
+
+Private test build. Needs the GX Reader upgrade board (firmware 1.1.0 or later); with the console's own reader nothing changes.
+
+- **Flash cart found:** inserting a flash HuCard asks what to do: **Play it**, **Write a game from the library**, **Back up to the library** or **Erase the cart**. An empty cart offers only Write.
+- **Write a game:** pick a game from the library (only HuCard games that fit the chip are shown), confirm, then a progress screen (erase → write → check). The reader reads the cart again and the game starts.
+- **Settings → Flash cart** opens the same menu for the cart in the slot. **Settings → Check inserted HuCards for a flash cart** turns the question on insert off (setting `flashcheck`).
+- New tool `gx-cart` (C, libusb): the console version of the bench tool. The console asks the reader once per connection whether it is the upgrade board, so a stock reader gets at most one unknown USB request per plug-in.
+
 ## GP2.3: choose which controller is which player
 
 - **In-game menu → Controllers** (RUN+SELECT): lists the connected controllers and their players. Left/Right moves a controller to another player; **Default order** resets it. Changes apply straight away, with no restart, and are remembered for later games.

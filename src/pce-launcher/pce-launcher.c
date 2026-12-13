@@ -55,6 +55,7 @@
 
 /* ------------------------------------------------------------------ data */
 
+static int opt_flashcheck = 1;              /* Settings: check inserted carts for a flash cart (GX Reader board) */
 enum { K_HUCARD, K_SGX, K_CD, K_DIR };      /* K_DIR: a folder of your own inside a tab */
 /* check: from read-check.txt. C_NONE (CD games, not checked yet) and
  * C_UNKNOWN show grey, C_OK (matches the game database) green, C_MOD (known
@@ -477,6 +478,8 @@ static void scan_library(void)
     if (cur_tab == T_SET) {                         /* Settings: the utilities only */
         npin = 0;
         special("__PADTEST__", "Controller test");
+        special("__FLASH__", "Flash cart: write, back up or erase");
+        special("__FLASHCHECK__", opt_flashcheck ? "Check inserted HuCards for a flash cart: On" : "Check inserted HuCards for a flash cart: Off");
         special("__ABOUT__", "About");
         special("__REPORT__", "Save bug report");
         special("__RETROARCH__", "RetroArch (advanced)");
@@ -1476,6 +1479,7 @@ static void settings_load(void)
             }
         }
         if (!strncmp(line, "switch=", 7)) opt_switch = atoi(line + 7);
+        if (!strncmp(line, "flashcheck=", 11)) opt_flashcheck = atoi(line + 11) ? 1 : 0;
         if (!strncmp(line, "order=", 6)) snprintf(opt_order, sizeof opt_order, "%s", line + 6);
     }
     fclose(f);
@@ -1494,6 +1498,7 @@ static void settings_save(void)
             else fprintf(f, "%s=%d\n", opt_key[i], opt_val[i]);
         }
         fprintf(f, "switch=%d\n", opt_switch);
+        fprintf(f, "flashcheck=%d\n", opt_flashcheck);
         fprintf(f, "order=%s\n", opt_order);
         fclose(f);
         rename(tmp, ig_settings);
@@ -2417,6 +2422,7 @@ static int pk_cmp(const void *a, const void *b)
     if (x->dir != y->dir) return x->dir ? -1 : 1;
     return strcasecmp(x->label, y->label);
 }
+static long pk_maxsize;                      /* flash mode: biggest game that fits */
 static int pk_wanted(const char *n)          /* games, saves, patches */
 {
     static const char *ext[] = { ".srm", ".state", ".state1", ".state2", ".state3", ".state4", ".ips", ".bps", ".png" };
@@ -2439,6 +2445,15 @@ static void pk_scan(const char *dir, int export)
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         if (stat(p, &st)) continue;
         pk[npk].dir = S_ISDIR(st.st_mode);
+        if (export == 2) {                                   /* flash: HuCard games that fit */
+            if (pk[npk].dir && (has_disc(p) || !strcmp(e->d_name, "CD Games"))) continue;
+            if (!pk[npk].dir) {
+                int k = game_kind(e->d_name);
+                long sz = (long)st.st_size;
+                if (sz % 1024 == 512) sz -= 512;
+                if ((k != K_HUCARD && k != K_SGX) || sz > pk_maxsize || sz <= 0) continue;
+            }
+        } else
         if (!pk[npk].dir && !pk_wanted(e->d_name)) continue;
         if (!pk[npk].dir && (has_ext(e->d_name, ".bin") || has_ext(e->d_name, ".img"))) continue;
         pk[npk].disc = pk[npk].dir && has_disc(p);
@@ -2456,7 +2471,9 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
     char cur[1024];
     int sel = 0, top = 0, all = 0, i, rows, row_h = H / 15, list_y = H * 22 / 100, list_x = W / 10, list_w = W - 2 * list_x;
     FILE *f;
+    int flash = export == 2, root_first = flash ? 0 : 2;
     rows = (H * 62 / 100) / row_h;
+    if (flash) pk_maxsize = getenv("PCE_LAUNCHER_MAXSIZE") ? atol(getenv("PCE_LAUNCHER_MAXSIZE")) : 0x100000;
     snprintf(cur, sizeof cur, "%s", root);
     pk_scan(cur, export);
     if ((f = fopen(out, "w"))) fclose(f);          /* cancelled until RUN */
@@ -2467,7 +2484,7 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
     }
     for (;;) {
         SDL_Event ev;
-        int a, atroot = !strcmp(cur, root), first = atroot ? 2 : 1, n = npk + first;   /* top: "everything" and "clear" at the root, ".." below */
+        int a, atroot = !strcmp(cur, root), first = atroot ? root_first : 1, n = npk + first;   /* top: "everything" and "clear" at the root, ".." below */
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) _exit(0);
             if (ev.type == SDL_KEYDOWN) push(key_action(ev.key.keysym.sym));
@@ -2488,7 +2505,7 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
         repeat_tick(0);
         while ((a = pop()) != A_NONE) {
             const PickEnt *e;
-            atroot = !strcmp(cur, root); first = atroot ? 2 : 1; n = npk + first;
+            atroot = !strcmp(cur, root); first = atroot ? root_first : 1; n = npk + first;
             if (sel >= n) sel = n - 1;
             e = sel >= first ? &pk[sel - first] : NULL;
             char p[1200];
@@ -2506,9 +2523,15 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
                 while (npk_tick) free(pk_tick[--npk_tick]);
                 all = 0;
             } else if (a == A_OK && !e) all = !all;                      /* everything */
+            else if (flash && a == A_OK && e && !e->dir) {                /* flash: this game */
+                if ((f = fopen(out, "w"))) { fprintf(f, "%s\n", p); fclose(f); }
+                SDL_Log("pick: flash %s", p);
+                _exit(0);
+            }
             else if (a == A_OK && e && e->dir && !e->disc) {              /* open a folder */
                 snprintf(cur, sizeof cur, "%s", p); pk_scan(cur, export); sel = 0; top = 0;
-            } else if ((a == A_OK || a == A_SELECT) && e) pk_toggle(p);
+            } else if (flash) ;                                          /* no ticking in flash mode */
+            else if ((a == A_OK || a == A_SELECT) && e) pk_toggle(p);
             else if (a == A_RUN) {
                 if (!all && !npk_tick) continue;                          /* nothing ticked yet */
                 if ((f = fopen(out, "w"))) {
@@ -2520,7 +2543,7 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
                 _exit(0);
             }
         }
-        atroot = !strcmp(cur, root); first = atroot ? 2 : 1; n = npk + first;
+        atroot = !strcmp(cur, root); first = atroot ? root_first : 1; n = npk + first;
         if (sel >= n) sel = n ? n - 1 : 0;
         if (sel < top) top = sel;
         if (sel >= top + rows) top = sel - rows + 1;
@@ -2529,10 +2552,11 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
         if (bg) { SDL_RenderCopy(ren, bg, NULL, NULL); fill(0, 0, W, H, 0, 0, 0, 160); }
         {
             char head[1200], cnt[64];
-            text(f_title, export ? "Export to the USB stick" : "Import from the USB stick", white, list_x, H * 3 / 100, 0);
+            text(f_title, flash ? "Write a game to the flash cart" : export ? "Export to the USB stick" : "Import from the USB stick", white, list_x, H * 3 / 100, 0);
             snprintf(head, sizeof head, "%s%s", export ? "games" : "USB stick", cur + strlen(root));
             text(f_hint, head, dim, list_x, H * 11 / 100, 0);
-            snprintf(cnt, sizeof cnt, all ? "Everything" : "%d ticked", npk_tick);
+            if (flash) { if (pk_maxsize % 0x100000) snprintf(cnt, sizeof cnt, "Games up to %ld KB", pk_maxsize / 1024); else snprintf(cnt, sizeof cnt, "Games up to %ld MB", pk_maxsize / 0x100000); }
+            else snprintf(cnt, sizeof cnt, all ? "Everything" : "%d ticked", npk_tick);
             text(f_hint, cnt, accent, list_x + list_w, H * 11 / 100, 2);
             fill(list_x, H * 17 / 100, list_w, H / 240 + 1, accent.r, accent.g, accent.b, 255);
         }
@@ -2541,7 +2565,7 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
             const char *lab, *tag = "";
             char p[1200];
             if (k == sel) fill(list_x - W / 80, y, list_w + W / 40, row_h - 4, 255, 255, 255, 40);
-            if (k == 1 && atroot) {
+            if (k == 1 && atroot && !flash) {
                 text(f_item, "Clear all ticks", accent, list_x + W / 60, y + (row_h - 4 - TTF_FontHeight(f_item)) / 2, 0);
                 continue;
             }
@@ -2555,14 +2579,83 @@ static int run_picker(int export, const char *root, const char *out, SDL_Texture
                 lab = e->label; on = all || pk_ticked(p) >= 0;
                 tag = e->disc ? "CD" : e->dir ? "Folder" : "";
             }
-            fill(list_x + W / 60, y + (row_h - 4 - box) / 2, box, box, on ? accent.r : 90, on ? accent.g : 94, on ? accent.b : 110, 255);
-            if (!on) fill(list_x + W / 60 + 2, y + (row_h - 4 - box) / 2 + 2, box - 4, box - 4, 28, 30, 40, 255);
+            if (!flash) {
+                fill(list_x + W / 60, y + (row_h - 4 - box) / 2, box, box, on ? accent.r : 90, on ? accent.g : 94, on ? accent.b : 110, 255);
+                if (!on) fill(list_x + W / 60 + 2, y + (row_h - 4 - box) / 2 + 2, box - 4, box - 4, 28, 30, 40, 255);
+            }
             text(f_item, lab, white, list_x + W / 60 + box + W / 60, y + (row_h - 4 - TTF_FontHeight(f_item)) / 2, 0);
             if (*tag) text(f_hint, tag, dim, list_x + list_w, y + (row_h - 4 - TTF_FontHeight(f_hint)) / 2, 2);
         }
-        if (!npk) text(f_hint, "Nothing to copy here", dim, W / 2, list_y + row_h * 2, 1);
-        text(f_hint, "I  Tick / open folder     SELECT  Tick folder     II  Back     RUN  Copy", dim, W / 2, H * 91 / 100, 1);
+        if (!npk) text(f_hint, flash ? "No game here fits the flash cart" : "Nothing to copy here", dim, W / 2, list_y + row_h * 2, 1);
+        text(f_hint, flash ? "I  Choose game / open folder     II  Back" : "I  Tick / open folder     SELECT  Tick folder     II  Back     RUN  Copy", dim, W / 2, H * 91 / 100, 1);
         if (shot && qhead == qtail && !rep_dir && (!getenv("PCE_LAUNCHER_SHOT_AFTER") || (int)SDL_GetTicks() >= atoi(getenv("PCE_LAUNCHER_SHOT_AFTER")))) {
+            SDL_Surface *ss = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
+            if (ss && SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, ss->pixels, ss->pitch) == 0) SDL_SaveBMP(ss, shot);
+            _exit(3);
+        }
+        SDL_RenderPresent(ren);
+        SDL_Delay(16);
+    }
+}
+
+/* Small choice screen for shell flows (flash cart): title, subtitle and up to
+ * eight options. Writes the 1-based choice to <out>, or leaves it empty on II.
+ * An option starting with '!' is drawn red (destructive). */
+static int run_menu(const char *out, const char *title, const char *sub, int nopt, char **opt, SDL_Texture *bg, const char *shot)
+{
+    int sel = 0, i, row_h = H / 12, box_w = W * 46 / 100, x = (W - box_w) / 2, y0;
+    FILE *f;
+    if (nopt > 8) nopt = 8;
+    if ((f = fopen(out, "w"))) fclose(f);
+    if (getenv("PCE_LAUNCHER_KEYS")) {
+        char buf[1024], *t;
+        snprintf(buf, sizeof buf, "%s", getenv("PCE_LAUNCHER_KEYS"));
+        for (t = strtok(buf, ","); t; t = strtok(NULL, ",")) push(test_action(t));
+    }
+    y0 = H * 40 / 100;
+    for (;;) {
+        SDL_Event ev;
+        int a;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) _exit(0);
+            if (ev.type == SDL_KEYDOWN) push(key_action(ev.key.keysym.sym));
+            if (ev.type == SDL_JOYDEVICEADDED) add_pad(ev.jdevice.which);
+            if (ev.type == SDL_JOYHATMOTION) {
+                int v = ev.jhat.value;
+                dir_event(ev.jhat.which, v & SDL_HAT_UP ? A_UP : v & SDL_HAT_DOWN ? A_DOWN : A_NONE);
+            }
+            if (ev.type == SDL_JOYAXISMOTION && ev.jaxis.axis == 1 && (ev.jaxis.value < -16000 || ev.jaxis.value > 16000))
+                dir_event(ev.jaxis.which, ev.jaxis.value < 0 ? A_UP : A_DOWN);
+            if (ev.type == SDL_JOYBUTTONDOWN) {
+                PadMap *m = pad_map(ev.jbutton.which);
+                int b = ev.jbutton.button;
+                if (m) push(b == m->a || b == m->start ? A_OK : b == m->b ? A_BACK : A_NONE);
+            }
+        }
+        if (quit_flag) _exit(0);
+        repeat_tick(0);
+        while ((a = pop()) != A_NONE) {
+            if (a == A_UP) sel = sel > 0 ? sel - 1 : nopt - 1;
+            else if (a == A_DOWN) sel = sel < nopt - 1 ? sel + 1 : 0;
+            else if (a == A_BACK) { SDL_Log("menu: cancelled"); _exit(0); }
+            else if (a == A_OK || a == A_RUN) {
+                if ((f = fopen(out, "w"))) { fprintf(f, "%d\n", sel + 1); fclose(f); }
+                SDL_Log("menu: %d %s", sel + 1, opt[sel]);
+                _exit(0);
+            }
+        }
+        if (bg) SDL_RenderCopy(ren, bg, NULL, NULL); else { SDL_SetRenderDrawColor(ren, 16, 18, 26, 255); SDL_RenderClear(ren); }
+        fill(0, 0, W, H, 0, 0, 0, 150);
+        text(f_title, title, white, W / 2, H * 14 / 100, 1);
+        if (*sub) text(f_hint, sub, dim, W / 2, H * 14 / 100 + TTF_FontHeight(f_title) + H / 60, 1);
+        for (i = 0; i < nopt; i++) {
+            int y = y0 + i * row_h, bad = opt[i][0] == '!';
+            if (i == sel) fill(x, y, box_w, row_h - 6, accent.r, accent.g, accent.b, 255);
+            else fill(x, y, box_w, row_h - 6, 40, 43, 56, 230);
+            text(f_item, opt[i] + bad, i == sel ? ink : bad ? red : white, W / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
+        }
+        text(f_hint, "I  Choose     II  Back", dim, W / 2, H * 91 / 100, 1);
+        if (shot && qhead == qtail && (!getenv("PCE_LAUNCHER_SHOT_AFTER") || (int)SDL_GetTicks() >= atoi(getenv("PCE_LAUNCHER_SHOT_AFTER")))) {
             SDL_Surface *ss = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
             if (ss && SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, ss->pixels, ss->pitch) == 0) SDL_SaveBMP(ss, shot);
             _exit(3);
@@ -2670,14 +2763,15 @@ int main(int argc, char **argv)
     int status_mode = argc == 3 && !strcmp(argv[1], "--status");
     int ingame_mode = (argc == 4 || argc == 5) && !strcmp(argv[1], "--ingame");
     int pick_mode = argc == 5 && !strcmp(argv[1], "--pick");
-    if (argc != 3 && !ingame_mode && !pick_mode) {
-        fprintf(stderr, "usage: %s <library-dir> <out-file> | --status <file> | --ingame <fifo> <state-base> [title]\n", argv[0]);
+    int menu_mode = argc >= 6 && !strcmp(argv[1], "--menu");
+    if (argc != 3 && !ingame_mode && !pick_mode && !menu_mode) {
+        fprintf(stderr, "usage: %s <library-dir> <out-file> | --status <file> | --pick import|export|write <root> <out> | --menu <out> <title> <subtitle> <option>... | --ingame <fifo> <state-base> [title]\n", argv[0]);
         return 1;
     }
     signal(SIGTERM, on_signal); signal(SIGINT, on_signal);
     signal(SIGSEGV, on_crash); signal(SIGBUS, on_crash); signal(SIGABRT, on_crash);
 
-    snprintf(lib_dir, sizeof lib_dir, "%s", pick_mode ? argv[3] : argv[1]);
+    snprintf(lib_dir, sizeof lib_dir, "%s", pick_mode ? argv[3] : menu_mode ? "/tmp" : argv[1]);
     while (strlen(lib_dir) > 1 && lib_dir[strlen(lib_dir) - 1] == '/') lib_dir[strlen(lib_dir) - 1] = '\0';
     snprintf(data_dir, sizeof data_dir, "%s", lib_dir);
     slash = strrchr(data_dir, '/');
@@ -2690,7 +2784,11 @@ int main(int argc, char **argv)
     snprintf(debug_path, sizeof debug_path, "%.*sdebug.cfg", slash ? (int)(slash - data_dir + 1) : 0, data_dir);
     debug_load();
     snprintf(saves_dir, sizeof saves_dir, "%.*ssaves", slash ? (int)(slash - data_dir + 1) : 0, data_dir);
-    cart0 = (status_mode || ingame_mode || pick_mode) ? 0 : cart_state();
+    if (!ingame_mode) {                                  /* library: Settings tab toggles live in the same file */
+        snprintf(ig_settings, sizeof ig_settings, "%.*sarchgx-settings.cfg", slash ? (int)(slash - data_dir + 1) : 0, data_dir);
+        settings_load();
+    }
+    cart0 = (status_mode || ingame_mode || pick_mode || menu_mode) ? 0 : cart_state();
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     if (TTF_Init() != 0) { fprintf(stderr, "TTF_Init: %s\n", TTF_GetError()); return 1; }
@@ -2722,7 +2820,12 @@ int main(int argc, char **argv)
         for (i = 0; i < SDL_NumJoysticks(); i++) add_pad(i);
         fake_pad();
         load_titles();
-        return run_picker(!strcmp(argv[2], "export"), lib_dir, argv[4], bg, shot);
+        return run_picker(!strcmp(argv[2], "write") ? 2 : !strcmp(argv[2], "export"), lib_dir, argv[4], bg, shot);
+    }
+    if (menu_mode) {
+        for (i = 0; i < SDL_NumJoysticks(); i++) add_pad(i);
+        fake_pad();
+        return run_menu(argv[2], argv[3], argv[4], argc - 5, argv + 5, bg, shot);
     }
     if (status_mode) {
         for (i = 0; i < SDL_NumJoysticks(); i++) add_pad(i);       /* II cancels a CD copy */
@@ -2858,6 +2961,11 @@ int main(int argc, char **argv)
                     mode = M_PLAY; opt = 0;                      /* Resume / Start new game */
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__PADTEST__")) {
                     run_padtest(); qhead = qtail = 0; held = 0;
+                } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__FLASHCHECK__")) {
+                    opt_flashcheck = !opt_flashcheck;
+                    settings_save();
+                    SDL_Log("flash cart check: %s", opt_flashcheck ? "on" : "off");
+                    i = sel; scan_library(); sel = i;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__ABOUT__")) {
                     mode = M_ABOUT;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__REPORT__") && usb_dev[0]) {
@@ -3187,6 +3295,8 @@ int main(int argc, char **argv)
                                    : !strcmp(games[sel].path, "__USB__") ? "I / RUN  Copy games and saves from or to the USB stick"
                                    : !strcmp(games[sel].path, "__PADTEST__") ? "I / RUN  Check that every button works"
                                    : !strcmp(games[sel].path, "__ABOUT__") ? "I / RUN  Version and card space"
+                                   : !strcmp(games[sel].path, "__FLASH__") ? "I / RUN  Write a game to a flash HuCard, back it up or erase it (GX Reader board)"
+                                   : !strcmp(games[sel].path, "__FLASHCHECK__") ? "I / RUN  On: inserting a flash cart asks what to do. Turn off if a cart misbehaves"
                                    : !strcmp(games[sel].path, "__REPORT__") ? (usb_dev[0] ? "I / RUN  Logs in one .zip, saved to the USB stick (no games or saves)"
                                                                                        : "I / RUN  Logs in one .zip, saved to the logs folder on the SD card")
                                    : !strcmp(games[sel].path, "__RETROARCH__") ? "I / RUN  The full RetroArch menu (advanced)"

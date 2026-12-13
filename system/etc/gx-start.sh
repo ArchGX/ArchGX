@@ -630,9 +630,141 @@ verify_library() {
 	log "library: checked $n new game file(s)"
 	[ "$n" -gt 2 ] && status_close
 }
+# ------------------------------------------------------- flash carts
+# GX Reader upgrade board only (gx-cart talks to it; the stock reader has no
+# write commands). A flash cart in the slot can be played, written from the
+# library, backed up or erased. Setting flashcheck=0 turns the check on
+# insert off; Settings > Flash cart still works.
+GX_CART=/usr/bin/gx-cart
+# Is the reader our board? Asked once per reader connection, so a stock reader
+# gets one unknown request per plug-in at most.
+gx_board() {
+	[ -x $GX_CART ] || return 1
+	key=""
+	for d in "$SYS"/bus/usb/devices/*; do
+		[ "$(cat "$d/idVendor" 2>/dev/null)" = $VID ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = $PID ] &&
+			key="$(basename "$d"):$(cat "$d/devnum" 2>/dev/null)"
+	done
+	[ -n "$key" ] || return 1
+	set -- $(cat $TMP/gxboard 2>/dev/null)
+	if [ "$1" != "$key" ]; then
+		if $GX_CART info >> "$LOG" 2>&1; then echo "$key yes" > $TMP/gxboard; log "reader: GX Reader board"
+		else echo "$key no" > $TMP/gxboard; log "reader: stock (no flash commands)"; fi
+		set -- $(cat $TMP/gxboard)
+	fi
+	[ "$2" = yes ]
+}
+# Is the cart a flash cart we can write? Sets fl_size, fl_chip.
+flash_info() {
+	gx_board || return 1
+	set -- $($GX_CART id 2>>"$LOG")
+	[ "$1" = flash ] && [ "$2" = 1 ] && [ "${5:-0}" -gt 0 ] 2>/dev/null || return 1
+	fl_size=$5
+	case "$3$4" in
+	01d5) fl_chip=AM29F080 ;; 20f1) fl_chip=M29F080 ;; 01a4) fl_chip=AM29F040 ;;
+	c2a4) fl_chip=MX29F040 ;; bfb7) fl_chip=SST39SF040 ;; *) fl_chip="Flash $3/$4" ;;
+	esac
+	log "cart: flash cart $fl_chip ($((fl_size / 1024)) KB, $6 wiring)"
+}
+cart_blank() { [ "$(head -c 8192 "$CART_FILE" 2>/dev/null | tr -d '\377' | wc -c)" -eq 0 ]; }
+size_text() { [ $(($1 % 1048576)) = 0 ] && echo "$(($1 / 1048576)) MB" || echo "$(($1 / 1024)) KB"; }
+# Ask with pce-launcher --menu; prints the chosen number (empty = Back)
+ask() { rm -f $TMP/menu; /usr/bin/pce-launcher --menu $TMP/menu "$@" >> $LOGD/launcher.log 2>&1; head -1 $TMP/menu 2>/dev/null; }
+
+# Run gx-cart with a progress screen. $1 = title, $2 = subtitle, rest = gx-cart args.
+flash_job() {
+	t=$1; sub=$2; shift 2
+	log "flash: gx-cart $*"
+	status_show "$t" "$sub" "-" ""
+	: > $TMP/gxc.out
+	$GX_CART "$@" > $TMP/gxc.out 2>> "$LOG" &
+	pid=$!
+	while kill -0 $pid 2>/dev/null; do
+		set -- $(grep '^progress' $TMP/gxc.out | tail -1)
+		case "$2" in
+		erase)  [ "${3:-0}" -gt 0 ] && [ "$3" -lt 100 ] && status "Erasing..." "$sub" $(($3 / 10)) "" || status "Erasing..." "$sub" "-" "" ;;
+		write)  status "Writing..." "$sub" $((10 + $3 * 80 / 100)) "" ;;
+		verify) status "Checking..." "$sub" $((90 + $3 / 10)) "" ;;
+		esac
+		sleep 0.3
+	done
+	wait $pid; rc=$?
+	grep -v '^progress' $TMP/gxc.out >> "$LOG"
+	return $rc
+}
+# after a write or erase the reader reconnects and reads the cart again
+flash_reread() {
+	status "Reading the cart again..." "" "-" ""
+	n=0; while [ -f "$CART_FILE" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done
+	sleep 1; cart_ready 30
+}
+
+flash_write() {
+	rm -f $TMP/pick
+	PCE_LAUNCHER_MAXSIZE=$fl_size /usr/bin/pce-launcher --pick write "$GAMES" $TMP/pick >> $LOGD/launcher.log 2>&1
+	rom=$(head -1 $TMP/pick 2>/dev/null)
+	[ -f "$rom" ] || return 1
+	name=$(title_of "$rom")
+	[ "$(ask "Write $name?" "Everything on the flash cart is replaced" "!Write it" "Cancel")" = 1 ] || return 1
+	if flash_job "Writing $name" "Don't remove the cart or switch off" write "$rom"; then
+		log "flash: wrote $(basename "$rom")"
+		flash_reread
+		status_show "$name is on the cart" "" 100 ""; sleep 2; status_close
+		return 0
+	fi
+	log "flash: write failed"
+	show_error "Writing the cart failed" "Clean its contacts and try again. The old game may be gone"
+	flash_reread
+	return 1
+}
+
+# The flash cart menu. Returns 0 to go on and play the cart.
+flash_menu() {
+	status_close
+	sz=$(size_text $fl_size)
+	if cart_blank; then                                  # all 0xFF: empty
+		case $(ask "Flash cart" "$fl_chip · $sz · empty" "Write a game from the library" "Back to the library") in
+		1) flash_write; return ;;
+		*) return 1 ;;
+		esac
+	fi
+	case $(ask "Flash cart" "$fl_chip · $sz" "Play it" "Write a game from the library" "Back up to the library" "!Erase the cart") in
+	1) return 0 ;;
+	2) flash_write; return ;;
+	3) FLASH_NOPLAY=1; return 0 ;;
+	4)	[ "$(ask "Erase the flash cart?" "The game on it is deleted" "Cancel" "!Erase it")" = 2 ] || return 1
+		if flash_job "Erasing the flash cart" "Don't remove the cart or switch off" erase; then
+			flash_reread; status_show "Cart erased" "" 100 ""; sleep 2; status_close
+		else show_error "Erasing the cart failed" "Clean its contacts and try again"; flash_reread; fi
+		return 1 ;;
+	*) return 1 ;;
+	esac
+}
+
+# Settings > Flash cart
+flash_entry() {
+	if [ ! -f "$CART_FILE" ]; then
+		status_show "Looking for the HuCard..." "" "-" ""
+		cart_ready 5 || { show_error "No HuCard in the slot" "Insert a flash cart and try again"; return; }
+	fi
+	if ! gx_board; then show_error "This needs the GX Reader upgrade board" "The console's own reader can't write flash carts"; return; fi
+	flash_info || { show_error "This HuCard isn't a flash cart" "Only flash carts can be written or erased"; return; }
+	FLASH_SKIP=1
+	flash_menu && play_cart
+	FLASH_SKIP=""
+}
+
 play_cart() {
 	status_show "Reading HuCard..." "" "-"          # the reader's own read: no progress visible
 	cart_ready 30 || { show_error "Could not read the HuCard" "Check the card and try again"; return; }
+	FLASH_NOPLAY=""
+	if [ -z "$FLASH_SKIP" ] && [ "$(setting flashcheck 1)" = 1 ] && flash_info; then
+		flash_menu || return
+		status_show "Reading HuCard..." "" "-"
+	fi
+	if [ -n "$FLASH_NOPLAY" ] && cart_blank; then
+		show_error "The flash cart is empty" "Nothing to back up"; return
+	fi
 	copy_dump "$CART_FILE" $TMP/raw.pce || { rm -f $TMP/raw.pce; show_error "Could not read the HuCard" "Check the card and try again"; return; }
 	cp "${CART_FILE%.pce}.crc" $LOGD/last-cart.crc 2>/dev/null   # reader's own .crc file, kept for study
 	status "Identifying game..." "" "-" ""
@@ -735,6 +867,12 @@ play_cart() {
 	if [ -z "$title" ] && [ -n "$new" ] && [ "$ext" = pce ]; then
 		# unknown: let the player choose PC Engine, SuperGrafx or System Card
 		status_close; ASK_GAME=$game; return
+	fi
+	if [ -n "$FLASH_NOPLAY" ]; then              # Back up: saved (or already there), don't play
+		FLASH_NOPLAY=""; focus_game "$game"
+		if [ -n "$new" ]; then status_show "Saved to the library" "$(title_of "$game")" 100 ""
+		else status_show "Already in the library" "$(title_of "$game")" 100 ""; fi
+		sleep 2; status_close; return
 	fi
 	focus_game "$game"; touch $TMP/cart_game; run_game "$game"; rm -f $TMP/cart_game
 }
@@ -1130,6 +1268,7 @@ while :; do
 	0:__RIPCD__)      rip_cd; fails=0 ;;
 	0:__USB__:report:*) report_job "${choice#__USB__:report:}"; fails=0 ;;
 	0:__REPORT__)     report_job ""; fails=0 ;;
+	0:__FLASH__)      flash_entry; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;
 	*)              fails=$((fails+1)); log "picker exited ($rc)"; ensure_display
