@@ -55,7 +55,6 @@
 
 /* ------------------------------------------------------------------ data */
 
-static int opt_flashcheck = 1;              /* Settings: check inserted carts for a flash cart (GX Reader board) */
 enum { K_HUCARD, K_SGX, K_CD, K_DIR };      /* K_DIR: a folder of your own inside a tab */
 /* check: from read-check.txt. C_NONE (CD games, not checked yet) and
  * C_UNKNOWN show grey, C_OK (matches the game database) green, C_MOD (known
@@ -67,8 +66,14 @@ typedef struct { char *path; char *label; SDL_Texture *tex; int tw, th; int rece
 
 /* Library tabs (Left/Right). Each system tab is also a folder in games/;
  * games outside them go to the tab of their kind. Recent: the 5 last played. */
-enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_SET, T_N };   /* T_SET: Settings, no games */
-static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Settings" };
+enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_FLASH, T_SET, T_N };   /* T_FLASH, T_SET: no games */
+static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Flash cart", "Settings" };
+/* Flash cart tab: only with the GX Reader upgrade board. gx-start sets
+ * PCE_LAUNCHER_FLASH="state|chip|size|cart type|title" (state: none, notflash,
+ * blank, game); unset with the console's own reader, so the tab never shows. */
+static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
+static int tab_shown(int t) { return t != T_FLASH || flash_on(); }
+static int no_games_tab(int t) { return t == T_FLASH || t == T_SET; }
 #define ARCHGX_VERSION "GP2.3"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
@@ -253,7 +258,7 @@ static int stock_tab(const char *dir)
     size_t n = strlen(lib_dir), k;
     int t;
     if (strncmp(dir, lib_dir, n) || dir[n] != '/') return 0;
-    for (t = T_PCE; t < T_SET; t++) {
+    for (t = T_PCE; t < T_FLASH; t++) {
         k = strlen(tab_name[t]);
         if (!strncmp(dir + n + 1, tab_name[t], k) && (dir[n + 1 + k] == '/' || !dir[n + 1 + k])) return t;
     }
@@ -451,7 +456,7 @@ static void scan_library(void)
     free_games();
     load_titles();
     scan_dir(lib_dir, 0);
-    for (k = T_PCE; k < T_SET; k++) { snprintf(p, sizeof p, "%s/%s", lib_dir, tab_name[k]); scan_dir(p, 0); }
+    for (k = T_PCE; k < T_FLASH; k++) { snprintf(p, sizeof p, "%s/%s", lib_dir, tab_name[k]); scan_dir(p, 0); }
     ntotal = ngames;
     memset(tab_count, 0, sizeof tab_count);
     for (i = 0; i < ngames; i++) {
@@ -465,8 +470,9 @@ static void scan_library(void)
         if (!tab_count[T_RECENT]) for (cur_tab = T_PCE; cur_tab < T_CD && !tab_count[cur_tab]; cur_tab++) ;
         if (!tab_count[cur_tab]) cur_tab = T_PCE;
     }
+    if (!tab_shown(cur_tab)) cur_tab = T_RECENT;
     for (i = k = 0; i < ngames; i++) {              /* keep this tab's games */
-        if (cur_tab == T_SET) ;                     /* Settings: no games */
+        if (no_games_tab(cur_tab)) ;                /* Flash cart, Settings: no games */
         else if (cur_tab == T_RECENT ? games[i].recent > 0 && games[i].kind != K_DIR
                                 : games[i].tab == cur_tab && !strcmp(games[i].folder, cur_folder)) { games[k++] = games[i]; continue; }
         free(games[i].path); free(games[i].label);
@@ -478,12 +484,22 @@ static void scan_library(void)
     if (cur_tab == T_SET) {                         /* Settings: the utilities only */
         npin = 0;
         special("__PADTEST__", "Controller test");
-        special("__FLASH__", "Flash cart: write, back up or erase");
-        special("__FLASHCHECK__", opt_flashcheck ? "Check inserted HuCards for a flash cart: On" : "Check inserted HuCards for a flash cart: Off");
         special("__ABOUT__", "About");
         special("__REPORT__", "Save bug report");
         special("__RETROARCH__", "RetroArch (advanced)");
         special("__RESTART__", "Restart console");
+        return;
+    }
+    if (cur_tab == T_FLASH) {                       /* Flash cart: actions for the cart in the slot */
+        const char *st = getenv("PCE_LAUNCHER_FLASH");
+        npin = 0;
+        if (!strncmp(st, "game|", 5)) special("__FLASH__:play", "Play the cart");
+        if (!strncmp(st, "game|", 5) || !strncmp(st, "blank|", 6)) {
+            special("__FLASH__:write", "Write a game from the library");
+            if (!strncmp(st, "game|", 5)) special("__FLASH__:backup", "Back up to the library");
+            special("__FLASH__:erase", "Erase the cart");
+        }
+        npin = ngames;
         return;
     }
     np = (usb_dev[0] != 0) + (cd_present != 0) + (getenv("PCE_LAUNCHER_CART") != NULL);
@@ -1120,7 +1136,7 @@ static void load_pos(void)
     fclose(f);
     path[strcspn(path, "\n")] = 0; tab[strcspn(tab, "\n")] = 0; folder[strcspn(folder, "\n")] = 0;
     if (!path[0]) return;
-    if (tab[0] && atoi(tab) >= 0 && atoi(tab) < T_N) { cur_tab = atoi(tab); snprintf(cur_folder, sizeof cur_folder, "%s", folder); }
+    if (tab[0] && atoi(tab) >= 0 && atoi(tab) < T_N && tab_shown(atoi(tab))) { cur_tab = atoi(tab); snprintf(cur_folder, sizeof cur_folder, "%s", folder); }
     else if (path[0] == '/') {                    /* a new or re-inserted game: its tab, and its folder */
         size_t n = strlen(lib_dir);
         char rel[1024], *sl;
@@ -1479,7 +1495,6 @@ static void settings_load(void)
             }
         }
         if (!strncmp(line, "switch=", 7)) opt_switch = atoi(line + 7);
-        if (!strncmp(line, "flashcheck=", 11)) opt_flashcheck = atoi(line + 11) ? 1 : 0;
         if (!strncmp(line, "order=", 6)) snprintf(opt_order, sizeof opt_order, "%s", line + 6);
     }
     fclose(f);
@@ -1498,7 +1513,6 @@ static void settings_save(void)
             else fprintf(f, "%s=%d\n", opt_key[i], opt_val[i]);
         }
         fprintf(f, "switch=%d\n", opt_switch);
-        fprintf(f, "flashcheck=%d\n", opt_flashcheck);
         fprintf(f, "order=%s\n", opt_order);
         fclose(f);
         rename(tmp, ig_settings);
@@ -2784,10 +2798,6 @@ int main(int argc, char **argv)
     snprintf(debug_path, sizeof debug_path, "%.*sdebug.cfg", slash ? (int)(slash - data_dir + 1) : 0, data_dir);
     debug_load();
     snprintf(saves_dir, sizeof saves_dir, "%.*ssaves", slash ? (int)(slash - data_dir + 1) : 0, data_dir);
-    if (!ingame_mode) {                                  /* library: Settings tab toggles live in the same file */
-        snprintf(ig_settings, sizeof ig_settings, "%.*sarchgx-settings.cfg", slash ? (int)(slash - data_dir + 1) : 0, data_dir);
-        settings_load();
-    }
     cart0 = (status_mode || ingame_mode || pick_mode || menu_mode) ? 0 : cart_state();
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
@@ -2835,6 +2845,7 @@ int main(int argc, char **argv)
     cd_check();
     usb_check();
     if (getenv("PCE_LAUNCHER_ASK")) cur_tab = tab_for_path(getenv("PCE_LAUNCHER_ASK"));
+    if (getenv("PCE_LAUNCHER_FLASHTAB") && flash_on()) cur_tab = T_FLASH;
     else load_pos();                                /* back where you left off */
     scan_library();
     if (cur_folder[0] && !nreal) { cur_folder[0] = 0; scan_library(); }   /* the folder has gone */
@@ -2943,7 +2954,7 @@ int main(int argc, char **argv)
                     if (sel < 0) sel = ngames - 1;
                     if (sel >= ngames) sel = 0;
                 } else if (a == A_LEFT || a == A_RIGHT) {     /* next / previous tab */
-                    cur_tab = (cur_tab + (a == A_LEFT ? T_N - 1 : 1)) % T_N;
+                    do cur_tab = (cur_tab + (a == A_LEFT ? T_N - 1 : 1)) % T_N; while (!tab_shown(cur_tab));
                     cur_folder[0] = 0;
                     scan_library();
                     sel = nreal ? npin : 0; top = 0;
@@ -2961,11 +2972,6 @@ int main(int argc, char **argv)
                     mode = M_PLAY; opt = 0;                      /* Resume / Start new game */
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__PADTEST__")) {
                     run_padtest(); qhead = qtail = 0; held = 0;
-                } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__FLASHCHECK__")) {
-                    opt_flashcheck = !opt_flashcheck;
-                    settings_save();
-                    SDL_Log("flash cart check: %s", opt_flashcheck ? "on" : "off");
-                    i = sel; scan_library(); sel = i;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__ABOUT__")) {
                     mode = M_ABOUT;
                 } else if ((a == A_OK || a == A_RUN) && !strcmp(games[sel].path, "__REPORT__") && usb_dev[0]) {
@@ -3211,18 +3217,26 @@ int main(int argc, char **argv)
             text(f_title, "Game Library", white, list_x + (ew ? ew + W / 80 : 0), H * 3 / 100, 0);
             char labs[T_N][48];
             int tw[T_N], sum = 0, gap;
+            int nshown = 0;
             for (t = 0; t < T_N; t++) {
-                snprintf(labs[t], sizeof labs[t], t == T_RECENT || t == T_SET ? "%s" : "%s (%d)", tab_name[t], tab_count[t]);
-                tw[t] = 0; TTF_SizeUTF8(f_hint, labs[t], &tw[t], NULL); sum += tw[t];
+                snprintf(labs[t], sizeof labs[t], t == T_RECENT || no_games_tab(t) ? "%s" : "%s (%d)", tab_name[t], tab_count[t]);
+                tw[t] = 0;
+                if (!tab_shown(t)) continue;
+                TTF_SizeUTF8(f_hint, labs[t], &tw[t], NULL); sum += tw[t]; nshown++;
             }
-            gap = (list_w - sum) / (T_N - 1);           /* six tabs: spread over the list's width */
+            gap = (list_w - sum) / (nshown - 1);        /* spread the tabs over the list's width */
             if (gap > W / 28) gap = W / 28;
-            if (gap < W / 80) gap = W / 80;
+            if (gap < W / 110) gap = W / 110;
+            if (sum + gap * (nshown - 1) > list_w) {     /* too wide (Flash cart tab): start further left */
+                x = list_x + list_w - sum - gap * (nshown - 1);
+                if (x < W / 60) x = W / 60;
+            }
             for (t = 0; t < T_N; t++) {                  /* tabs: Left/Right */
                 const char *lab = labs[t];
                 int w = tw[t];
+                if (!tab_shown(t)) continue;
                 if (t == cur_tab) fill(x - W / 160, H * 105 / 1000, w + W / 80, TTF_FontHeight(f_hint) + H / 100, accent.r, accent.g, accent.b, 255);
-                text(f_hint, lab, t == cur_tab ? ink : (tab_count[t] || t == T_SET ? white : dim), x, H * 11 / 100, 0);
+                text(f_hint, lab, t == cur_tab ? ink : (tab_count[t] || no_games_tab(t) ? white : dim), x, H * 11 / 100, 0);
                 x += w + gap;
             }
         }
@@ -3235,11 +3249,27 @@ int main(int argc, char **argv)
                 snprintf(c2, sizeof c2, "%s  -  %s", cur_folder, cnt);
                 snprintf(cnt, sizeof cnt, "%.63s", c2);
             }
-            if (cur_tab != T_SET) text(f_hint, cnt, dim, list_x + list_w, H * 5 / 100, 2);
+            if (!no_games_tab(cur_tab)) text(f_hint, cnt, dim, list_x + list_w, H * 5 / 100, 2);
         }
         fill(list_x, H * 17 / 100, list_w, H / 240 + 1, accent.r, accent.g, accent.b, 255);
 
-        if (!nreal && cur_tab != T_SET) {
+        if (cur_tab == T_FLASH) {                       /* what is in the slot */
+            char buf[512], *f[5] = { "", "", "", "", "" }, *q;
+            int n = 0, by = list_y + 5 * row_h, bh = TTF_FontHeight(f_item) + TTF_FontHeight(f_hint) + H / 25;
+            snprintf(buf, sizeof buf, "%s", getenv("PCE_LAUNCHER_FLASH"));
+            for (q = buf; n < 5; n++) { f[n] = q; q = strchr(q, '|'); if (!q) { n++; break; } *q++ = 0; }
+            const char *l1 = !strcmp(f[0], "none") ? "Insert a flash cart"
+                           : !strcmp(f[0], "notflash") ? "This HuCard isn't a flash cart"
+                           : !strcmp(f[0], "blank") ? "Empty flash cart"
+                           : *f[4] ? f[4] : "Game not identified yet: play it once to name it";
+            char l2[256] = "";
+            if (!strcmp(f[0], "game") || !strcmp(f[0], "blank")) snprintf(l2, sizeof l2, "%s · %s · %s", f[1], f[2], f[3]);
+            else if (!strcmp(f[0], "none")) snprintf(l2, sizeof l2, "Write, back up or erase Guinea Pig Games and RetroBlaster flash carts");
+            fill(list_x - W / 80, by, list_w + W / 40, bh, 40, 43, 56, 230);
+            text(f_item, l1, white, list_x, by + H / 50, 0);
+            if (*l2) text(f_hint, l2, dim, list_x, by + H / 50 + TTF_FontHeight(f_item), 0);
+        }
+        if (!nreal && !no_games_tab(cur_tab)) {
             const char *m = cur_tab == T_RECENT ? "The games you play appear here." : !ntotal
                 ? "No games yet: insert a HuCard, or copy games (.pce .sgx .cue .chd) into \"games\" on the SD card."
                 : "No games in this tab.";
@@ -3295,8 +3325,10 @@ int main(int argc, char **argv)
                                    : !strcmp(games[sel].path, "__USB__") ? "I / RUN  Copy games and saves from or to the USB stick"
                                    : !strcmp(games[sel].path, "__PADTEST__") ? "I / RUN  Check that every button works"
                                    : !strcmp(games[sel].path, "__ABOUT__") ? "I / RUN  Version and card space"
-                                   : !strcmp(games[sel].path, "__FLASH__") ? "I / RUN  Write a game to a flash HuCard, back it up or erase it (GX Reader board)"
-                                   : !strcmp(games[sel].path, "__FLASHCHECK__") ? "I / RUN  On: inserting a flash cart asks what to do. Turn off if a cart misbehaves"
+                                   : !strncmp(games[sel].path, "__FLASH__:write", 15) ? "I / RUN  Choose a game; everything on the cart is replaced"
+                                   : !strncmp(games[sel].path, "__FLASH__:erase", 15) ? "I / RUN  Empty the cart (asks first)"
+                                   : !strncmp(games[sel].path, "__FLASH__:play", 14) ? "I / RUN  Play the game on the cart"
+                                   : !strncmp(games[sel].path, "__FLASH__:backup", 16) ? "I / RUN  Save the cart's game to the library"
                                    : !strcmp(games[sel].path, "__REPORT__") ? (usb_dev[0] ? "I / RUN  Logs in one .zip, saved to the USB stick (no games or saves)"
                                                                                        : "I / RUN  Logs in one .zip, saved to the logs folder on the SD card")
                                    : !strcmp(games[sel].path, "__RETROARCH__") ? "I / RUN  The full RetroArch menu (advanced)"

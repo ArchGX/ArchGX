@@ -1,5 +1,12 @@
 # Changelog
 
+## GP2.4-beta3: Flash cart tab
+
+- **Flash cart tab** replaces the pop-up: Play the cart, Write a game from the library, Back up to the library, Erase the cart, with the cart's game, chip, size and type shown. A flash cart now plays like any HuCard when inserted; an empty one opens the tab.
+- **Shown only with the GX Reader upgrade board.** With the console's own reader there is no Flash cart tab and no flash wording anywhere.
+- Removed: Settings → Flash cart and the "Check inserted HuCards" setting (no longer needed).
+- MBM29F800 and Am29F800 chips are named in the tab.
+
 ## GP2.4-beta2: RetroBlaster flash carts
 
 - RetroBlaster RBV1 flash HuCards (MX29F800) can be written, backed up and erased like Guinea Pig Games flash carts. Needs GX Reader firmware 1.1.1. The menu shows "MX29F800 (RetroBlaster)". Writing always erases the whole cart on these.
@@ -10,7 +17,7 @@ Private test build. Needs the GX Reader upgrade board (firmware 1.1.0 or later);
 
 - **Flash cart found:** inserting a flash HuCard asks what to do: **Play it**, **Write a game from the library**, **Back up to the library** or **Erase the cart**. An empty cart offers only Write.
 - **Write a game:** pick a game from the library (only HuCard games that fit the chip are shown), confirm, then a progress screen (erase → write → check). The reader reads the cart again and the game starts.
-- **Settings → Flash cart** opens the same menu for the cart in the slot. **Settings → Check inserted HuCards for a flash cart** turns the question on insert off (setting `flashcheck`).
+- **Settings → Flash cart** opens the same menu for the cart in the slot. **Settings → Check inserted HuCards for a flash cart** turns the question on insert off (setting `flashcheck`). (Replaced in beta3.)
 - New tool `gx-cart` (C, libusb): the console version of the bench tool. The console asks the reader once per connection whether it is the upgrade board, so a stock reader gets at most one unknown USB request per plug-in.
 
 ## GP2.3: choose which controller is which player
