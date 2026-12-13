@@ -1,6 +1,14 @@
 # Changelog
 
-## GP2.4 (in progress): WiFi and SSH
+## GP2.4-beta5: WiFi + flash carts together
+
+Merges the two GP2.4 lines (beta4 was never built):
+- the WiFi line (GP2.4-beta1/2, branch `gp2-beta`), and
+- the flash-cart line for the GX Reader board (GP2.4-beta1–3, branch `gp2.4-flash`).
+
+Tabs: Recent, PC Engine, TurboGrafx-16, SuperGrafx, CD Games, **Flash cart** (GX Reader board only), Settings. Settings: Controller test, **Network (WiFi / SSH)**, About, Save bug report, RetroArch (advanced), Restart console.
+
+### WiFi and SSH (WiFi line, GP2.4-beta1/2)
 
 - **Settings > Network:** switch WiFi on, pick a network, type its password on an on-screen keyboard. Shows the console's address.
 - **WiFi adapters:** Realtek RTL8821AU / RTL8811AU USB dongles (e.g. TP-Link Archer T2U, T2U Plus, T2U Nano). The stock kernel has no WiFi support, so ArchGX adds it as kernel modules built for the same kernel (4.4.159), loaded only while WiFi is on. Nothing replaces the kernel. If the console ever stops while loading them, WiFi is switched off at the next start.
@@ -8,6 +16,28 @@
 - **Country** setting (default US) for the WiFi channels, so 5 GHz hotspots work; it takes effect at the next start.
 - Network changes run in the background with a "Working..." note; switching WiFi off disconnects without shutting the adapter down (that could hang the Realtek driver and freeze the console in beta1).
 - Logs: `logs/net.log` and `logs/wpa.log` (connection details), included in bug reports. WiFi passwords are never logged.
+
+### Flash carts (flash line)
+
+#### GP2.4-beta3: Flash cart tab
+
+- **Flash cart tab** replaces the pop-up: Play the cart, Write a game from the library, Back up to the library, Erase the cart, with the cart's game, chip, size and type shown. A flash cart now plays like any HuCard when inserted; an empty one opens the tab.
+- **Shown only with the GX Reader upgrade board.** With the console's own reader there is no Flash cart tab and no flash wording anywhere.
+- Removed: Settings → Flash cart and the "Check inserted HuCards" setting (no longer needed).
+- MBM29F800 and Am29F800 chips are named in the tab.
+
+#### GP2.4-beta2: RetroBlaster flash carts
+
+- RetroBlaster RBV1 flash HuCards (MX29F800) can be written, backed up and erased like Guinea Pig Games flash carts. Needs GX Reader firmware 1.1.1. The menu shows "MX29F800 (RetroBlaster)". Writing always erases the whole cart on these.
+
+#### GP2.4-beta1: flash carts (GX Reader upgrade board)
+
+Private test build. Needs the GX Reader upgrade board (firmware 1.1.0 or later); with the console's own reader nothing changes.
+
+- **Flash cart found:** inserting a flash HuCard asks what to do: **Play it**, **Write a game from the library**, **Back up to the library** or **Erase the cart**. An empty cart offers only Write.
+- **Write a game:** pick a game from the library (only HuCard games that fit the chip are shown), confirm, then a progress screen (erase → write → check). The reader reads the cart again and the game starts.
+- **Settings → Flash cart** opens the same menu for the cart in the slot. **Settings → Check inserted HuCards for a flash cart** turns the question on insert off (setting `flashcheck`). (Replaced in beta3.)
+- New tool `gx-cart` (C, libusb): the console version of the bench tool. The console asks the reader once per connection whether it is the upgrade board, so a stock reader gets at most one unknown USB request per plug-in.
 
 ## GP2.3: choose which controller is which player
 
