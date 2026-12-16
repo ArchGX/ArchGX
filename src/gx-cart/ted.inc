@@ -536,7 +536,7 @@ static int ted_main(int argc, char **argv)
         if (t_info(argv[3], &size, &isdir) || isdir || !f) return 1;
         n = size < (1u << 20) ? size : (1u << 20);
         t0 = now_s();
-        if (t_get(argv[3], f, n, &done, 0, NULL)) return 1;
+        if (t_get(argv[3], f, n, &done, n, NULL)) return 1;
         printf("speed %s %.1f KB/s (%llu bytes)\n", ted_kind == 1 ? (proto >= 3 ? "pro-memory" : "pro-fifo") : "v2",
                n / 1024.0 / (now_s() - t0), (unsigned long long)n);
         return 0;
