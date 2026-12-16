@@ -6,7 +6,8 @@
  *   gx-cart ted detect              "ted pro" | "ted v2" (exit 0) or "ted none" (exit 3); read-only
  *   gx-cart ted ls <dir>            "d <name>" / "f <size> <name>" lines, folders first
  *   gx-cart ted get <path> <out>    copy one file; progress lines "progress copy <pct> <done> <total>"
- *   gx-cart ted getset <path> <dir> a game with all its files (.cue + every FILE, .ccd + .img/.sub),
+ *   gx-cart ted getset <path> <dir> [--early]  a game with all its files (.cue + every FILE, .ccd + .img/.sub),
+ *                                   --early: "ready" line once a .cue game can start (play while copying),
  *                                   skipping files already there with the same size; checks free space
  *   gx-cart ted speed <path>        KB/s of the first 1 MB (FIFO and memory paths)
  */
@@ -15,12 +16,14 @@
 #include <time.h>
 #include <ctype.h>
 
-enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ };
+enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ, C_STREAM };
 #define PRO_FIFO  0x1FFFF0u
 #define PRO_FSTAT 0x1FFFF2u
 #define PRO_SSTAT 0x1FFFF3u
 
 static int proto;                       /* board protocol (INFO byte 4) */
+static int bulk_if = -1;                /* protocol 4: the bulk interface (INFO byte 15); -1 = control reads */
+static int bulk_tried;
 static int ted_kind;                    /* 1 PRO, 2 v2 */
 static int pro_e;                       /* PRO bus bit order: 1 = reversed */
 
@@ -49,11 +52,50 @@ static int job(int req, uint32_t *res)          /* background job: 0 ok, else er
     }
     return 3;
 }
+static uint64_t ready_at = UINT64_MAX;  /* getset --early: copied bytes at which the game can start */
+static int ready_said;
 static void progress(uint64_t done, uint64_t total)
 {
     static int last = -1; static double lt;
+    if (!ready_said && done >= ready_at && total) { printf("ready\n"); fflush(stdout); ready_said = 1; }
     int pct = total ? (int)(done * 100 / total) : 100;
     if (pct != last || now_s() - lt > 1) { printf("progress copy %d %llu %llu\n", pct, (unsigned long long)done, (unsigned long long)total); last = pct; lt = now_s(); }
+}
+
+/* -------- fw 1.4 streaming: the board reads the cart while the previous 4 KB goes out over bulk */
+static int bulk_ok(void)
+{
+    if (!bulk_tried) {
+        bulk_tried = 1;
+        if (proto >= 4 && !getenv("GX_CART_NOBULK") && libusb_claim_interface(h, bulk_if) == 0) bulk_if |= 0x100;
+    }
+    return (bulk_if & 0x100) != 0;
+}
+/* PRO read strobe: bench 2026-12-16 (fw 1.4.1) gave the same speed and CRC ok from 600 down to 100 ns,
+ * so 300 ns (3x the shortest that passed). Firmware 1.4.0 ignores the extra bytes. */
+#define PRO_STROBE_NS 300
+static int stream_open(int src, uint32_t n)
+{
+    uint8_t a[7] = { src, n, n >> 8, n >> 16, n >> 24, PRO_STROBE_NS & 0xFF, PRO_STROBE_NS >> 8 };
+    int len = src == 1 ? 7 : 5;
+    return cout(C_STREAM, a, len, 0) == len ? 0 : -1;
+}
+static void stream_abort(void)
+{
+    uint8_t a[5] = { 0 }, t[4096];
+    int got;
+    cout(C_STREAM, a, 5, 0);
+    while (libusb_bulk_transfer(h, 0x86, t, sizeof t, &got, 200) == 0 && got > 0) { }
+}
+static int bulk_in(uint8_t *d, int n)
+{
+    int got;
+    while (n > 0) {
+        if (libusb_bulk_transfer(h, 0x86, d, n, &got, 5000) != 0 && got <= 0) return -1;
+        if (got <= 0) return -1;
+        d += got; n -= got;
+    }
+    return 0;
 }
 
 /* -------- detection (read-only) */
@@ -239,6 +281,19 @@ static int pro_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, ui
                        if (now_s() - t0 > 30) { fprintf(stderr, "gx-cart: memory load timed out\n"); return -1; } usleep(2000); }
             if (pro_check(10)) { fprintf(stderr, "gx-cart: memory load failed\n"); return -1; }
             if (cout(C_PRO_MEM_ADDR, ad, 4, 0) != 4) return -1;
+            if (bulk_ok()) {
+                static uint8_t big[65536];
+                if (stream_open(1, k)) return -1;
+                for (o = 0; o < k; ) {
+                    uint32_t q = k - o > sizeof big ? sizeof big : k - o, i;
+                    if (bulk_in(big, q)) { stream_abort(); fprintf(stderr, "gx-cart: bulk read failed\n"); return -1; }
+                    if (fwrite(big, 1, q, f) != q) { stream_abort(); return -1; }
+                    for (i = 0; i < q; i++) c = crc_tab[(c ^ big[i]) & 0xFF] ^ (c >> 8);
+                    o += q; *done += q; progress(*done, total);
+                }
+                got += k;
+                continue;
+            }
             for (o = 0; o < k; o += CHUNK) {
                 int q = k - o > CHUNK ? CHUNK : (int)(k - o);
                 if (cin(C_PRO_MEM_READ, buf, q) != q) return -1;
@@ -267,6 +322,12 @@ static int pro_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, ui
 static uint32_t fat0, data0, spc, root_clus;
 static int v2_sectors(uint32_t lba, int cnt, uint8_t *dst)
 {
+    if (cnt >= 8 && bulk_ok()) {
+        uint8_t l[4] = { lba, lba >> 8, lba >> 16, lba >> 24 };
+        if (cout(C_TED2_LBA, l, 4, 0) != 4 || stream_open(2, 512u * cnt)) return -1;
+        if (bulk_in(dst, 512 * cnt)) { stream_abort(); return -1; }
+        return 0;
+    }
     while (cnt > 0) {
         int k = cnt > 8 ? 8 : cnt;
         uint8_t l[4] = { lba, lba >> 8, lba >> 16, lba >> 24 };
@@ -399,7 +460,8 @@ static int v2_ls(const char *path, ent_t **out)
 }
 static int v2_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, uint64_t total, uint32_t *crc)
 {
-    static uint8_t buf[8 * 512];
+    static uint8_t buf[64 * 512];
+    int run = bulk_ok() ? 64 : 8;
     ent_t e; uint32_t first, c, cl = 0xFFFFFFFFu;
     uint64_t n, got = 0;
     if (v2_find(path, &e, &first) || e.dir) { fprintf(stderr, "gx-cart: %s: not found\n", path); return -1; }
@@ -407,7 +469,7 @@ static int v2_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, uin
     for (c = first; c >= 2 && c < 0x0FFFFFF8 && got < n; c = v2_next(c)) {
         uint32_t k = 0;
         while (k < spc && got < n) {
-            int cnt = spc - k > 8 ? 8 : spc - k;
+            int cnt = (int)(spc - k) > run ? run : (int)(spc - k);
             uint64_t want = (uint64_t)cnt * 512, i;
             if (want > n - got) { want = n - got; cnt = (int)((want + 511) / 512); }
             if (v2_sectors(data0 + (c - 2) * spc + k, cnt, buf)) return -1;
@@ -473,20 +535,41 @@ static int ted_main(int argc, char **argv)
         return 0;
     }
     if (!strcmp(sub, "getset") && argc > 4) {           /* a game and the files it names */
-        char dir[600], names[64][300], src[700], dst[900];
+        /* --early (a .cue): play while copying. The files are made full size first (the emulator reads
+         * the track list from their sizes), then copied front to back, data files first when the cue has
+         * one file per track; "ready" is printed once the data tracks (all but a trailing copy of the
+         * data track) and the first music track after them are in. A ".archgx-copying" marker in the
+         * folder means "not finished": files are then copied again whatever their size. */
+        char dir[600], names[64][300], src[700], dst[900], mark[920];
         uint32_t sizes[64];
-        int nf = 0, k;
+        int nf = 0, k, early = argc > 5 && !strcmp(argv[5], "--early"), order[64], no = 0, marked;
         uint64_t total = 0, done = 0;
         struct statvfs vs;
+        struct { int file, no, audio, ss; long start; } tr[100];
+        int nt = 0;
         snprintf(dir, sizeof dir, "%s", argv[3]);
         { char *s = strrchr(dir, '/'), *b = strrchr(dir, '\\'); if (b > s) s = b; if (s) *s = 0; else dir[0] = 0; }
         snprintf(names[nf++], 300, "%s", base_of(argv[3]));
+        snprintf(mark, sizeof mark, "%s/.archgx-copying", argv[4]);
+        { struct stat sb; marked = stat(mark, &sb) == 0; }
         if (ends_with(argv[3], ".cue")) {                  /* read the cue first */
             FILE *t = tmpfile(); uint32_t sz; int isd; char line[600];
             if (!t || t_info(argv[3], &sz, &isd) || isd || sz > 65536 || t_get(argv[3], t, 0, &done, 0, NULL)) { fprintf(stderr, "gx-cart: can't read %s\n", argv[3]); return 1; }
             done = 0; rewind(t);
             while (fgets(line, sizeof line, t) && nf < 64) {
                 char *p = line; while (isspace((unsigned char)*p)) p++;
+                if (!strncasecmp(p, "TRACK ", 6) && nt < 100 && nf > 1) {
+                    char *m = p + 6; int n = (int)strtol(m, &m, 10);
+                    while (*m == ' ') m++;
+                    tr[nt].file = nf - 1; tr[nt].no = n; tr[nt].audio = !strncasecmp(m, "AUDIO", 5);
+                    tr[nt].ss = strstr(m, "2048") ? 2048 : strstr(m, "2336") ? 2336 : 2352; tr[nt].start = -1; nt++;
+                    continue;
+                }
+                if (!strncasecmp(p, "INDEX ", 6) && nt && tr[nt - 1].start < 0) {
+                    int i, mm, ss, ff;
+                    if (sscanf(p + 6, "%d %d:%d:%d", &i, &mm, &ss, &ff) == 4) tr[nt - 1].start = ((long)mm * 60 + ss) * 75 + ff;
+                    continue;
+                }
                 if (strncasecmp(p, "FILE ", 5)) continue;
                 p += 5; while (*p == ' ') p++;
                 if (*p == '"') { char *q = strchr(p + 1, '"'); if (!q) continue; *q = 0; p++; }
@@ -497,35 +580,80 @@ static int ted_main(int argc, char **argv)
         } else if (ends_with(argv[3], ".ccd")) {
             char b[290]; snprintf(b, sizeof b, "%.289s", names[0]); b[strlen(b) - 4] = 0;
             snprintf(names[nf++], 300, "%s.img", b); snprintf(names[nf++], 300, "%s.sub", b);
-        }
+            early = 0;
+        } else early = 0;
         for (k = 0; k < nf; k++) {                         /* sizes; skip files already there */
             int isd; struct stat sb;
             snprintf(src, sizeof src, "%s%s%s", dir, *dir ? "/" : "", names[k]);
             if (t_info(src, &sizes[k], &isd) || isd) { if (k && ends_with(names[k], ".sub")) { sizes[k] = 0xFFFFFFFFu; continue; }
                                                          fprintf(stderr, "gx-cart: missing %s\n", src); return 1; }
             snprintf(dst, sizeof dst, "%s/%s", argv[4], names[k]);
-            if (!stat(dst, &sb) && (uint64_t)sb.st_size == sizes[k]) { printf("have %s\n", names[k]); sizes[k] = 0; continue; }
+            if (!marked && !stat(dst, &sb) && (uint64_t)sb.st_size == sizes[k]) { printf("have %s\n", names[k]); sizes[k] = 0; continue; }
             total += sizes[k];
         }
         if (!statvfs(argv[4], &vs) && (uint64_t)vs.f_bavail * vs.f_frsize < total + (16u << 20)) {
             printf("nospace %llu %llu\n", (unsigned long long)total, (unsigned long long)vs.f_bavail * vs.f_frsize);
             return 4;
         }
+        /* copy order: the cue, then files holding data tracks, then the rest in cue order */
+        order[no++] = 0;
+        if (early) for (k = 0; k < nt; k++) if (!tr[k].audio) {
+            int j, seen = 0;
+            for (j = 0; j < no; j++) seen |= order[j] == tr[k].file;
+            if (!seen) order[no++] = tr[k].file;
+        }
+        for (k = 1; k < nf; k++) { int j, seen = 0; for (j = 0; j < no; j++) seen |= order[j] == k; if (!seen) order[no++] = k; }
+        ready_at = early ? 0 : UINT64_MAX; ready_said = 0;
+        if (early && total) {                              /* where in the copy the game can start */
+            int lastdata = nt && !tr[nt - 1].audio, ndata = 0, firstdata = -1, needaudio = 1;
+            for (k = 0; k < nt; k++) if (!tr[k].audio) { ndata++; if (firstdata < 0) firstdata = tr[k].no; }
+            for (k = 0; k < nt; k++) {
+                int need = 0, j, uniform = 1;
+                uint64_t before = 0, endb;
+                if (!tr[k].audio) need = !(lastdata && k == nt - 1 && ndata > 1);
+                else if (needaudio && (firstdata < 0 || tr[k].no > firstdata)) { need = 1; needaudio = 0; }
+                if (!need || !sizes[tr[k].file] || sizes[tr[k].file] == 0xFFFFFFFFu) continue;
+                for (j = 0; j < no && order[j] != tr[k].file; j++)
+                    if (sizes[order[j]] != 0xFFFFFFFFu) before += sizes[order[j]];
+                endb = sizes[tr[k].file];
+                for (j = 0; j < nt; j++) if (tr[j].file == tr[k].file && tr[j].ss != tr[k].ss) uniform = 0;
+                if (uniform && k + 1 < nt && tr[k + 1].file == tr[k].file && tr[k + 1].start > 0)
+                    endb = (uint64_t)tr[k + 1].start * tr[k].ss;
+                if (before + endb > ready_at) ready_at = before + endb;
+            }
+        }
         printf("total %llu %d\n", (unsigned long long)total, nf);
-        for (k = 0; k < nf; k++) {
+        if (early) printf("readyat %llu\n", (unsigned long long)ready_at);
+        if (early && total) {                              /* full-size files first: the emulator needs the track list */
+            double tp = now_s();
+            FILE *m = fopen(mark, "w");
+            if (m) fclose(m);
+            for (k = 1; k < nf; k++) {
+                FILE *f;
+                if (!sizes[k] || sizes[k] == 0xFFFFFFFFu) continue;
+                snprintf(dst, sizeof dst, "%s/%s", argv[4], names[k]);
+                printf("prepare %s %u\n", names[k], sizes[k]); fflush(stdout);
+                if (!(f = fopen(dst, "wb")) || ftruncate(fileno(f), sizes[k]) || fclose(f)) { perror(dst); return 1; }
+            }
+            printf("prepared in %.1f s\n", now_s() - tp);
+        }
+        if (early && ready_at == 0) { printf("ready\n"); ready_said = 1; }
+        for (k = 0; k < no; k++) {
+            int i = order[k];
             FILE *f; char tmp[910]; uint32_t crc;
-            if (!sizes[k] || sizes[k] == 0xFFFFFFFFu) continue;
-            snprintf(src, sizeof src, "%s%s%s", dir, *dir ? "/" : "", names[k]);
-            snprintf(dst, sizeof dst, "%s/%s", argv[4], names[k]);
+            if (!sizes[i] || sizes[i] == 0xFFFFFFFFu) continue;
+            snprintf(src, sizeof src, "%s%s%s", dir, *dir ? "/" : "", names[i]);
+            snprintf(dst, sizeof dst, "%s/%s", argv[4], names[i]);
             snprintf(tmp, sizeof tmp, "%s.part", dst);
-            printf("file %s %u\n", names[k], sizes[k]);
-            if (!(f = fopen(tmp, "wb"))) { perror(tmp); return 1; }
+            printf("file %s %u\n", names[i], sizes[i]);
+            if (!(f = fopen(early && i ? dst : tmp, early && i ? "r+b" : "wb"))) { perror(dst); return 1; }
             rc = t_get(src, f, 0, &done, total, &crc);
-            if (fclose(f) || rc) { remove(tmp); fprintf(stderr, "gx-cart: copy of %s failed\n", names[k]); return 1; }
-            if (rename(tmp, dst)) { perror(dst); return 1; }
-            printf("done %s %08x\n", names[k], crc);
+            if (fclose(f) || rc) { if (!(early && i)) remove(tmp); fprintf(stderr, "gx-cart: copy of %s failed\n", names[i]); return 1; }
+            if (!(early && i) && rename(tmp, dst)) { perror(dst); return 1; }
+            printf("done %s %08x\n", names[i], crc);
         }
         progress(total, total);
+        remove(mark);
         printf("ok %s\n", names[0]);
         return 0;
     }
@@ -536,11 +664,11 @@ static int ted_main(int argc, char **argv)
         if (t_info(argv[3], &size, &isdir) || isdir || !f) return 1;
         n = size < (1u << 20) ? size : (1u << 20);
         t0 = now_s();
-        if (t_get(argv[3], f, n, &done, 0, NULL)) return 1;
-        printf("speed %s %.1f KB/s (%llu bytes)\n", ted_kind == 1 ? (proto >= 3 ? "pro-memory" : "pro-fifo") : "v2",
+        if (t_get(argv[3], f, n, &done, n, NULL)) return 1;
+        printf("speed %s%s %.1f KB/s (%llu bytes)\n", ted_kind == 1 ? (proto >= 3 ? "pro-memory" : "pro-fifo") : "v2", bulk_ok() ? "-bulk" : "",
                n / 1024.0 / (now_s() - t0), (unsigned long long)n);
         return 0;
     }
-    fprintf(stderr, "usage: gx-cart ted detect|ls <dir>|get <path> <out>|getset <path> <dir>|speed <path>\n");
+    fprintf(stderr, "usage: gx-cart ted detect|ls <dir>|get <path> <out>|getset <path> <dir> [--early]|speed <path>\n");
     return 1;
 }

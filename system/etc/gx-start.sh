@@ -829,6 +829,77 @@ ed_job() {
 	[ $r = 4 ] && { set -- $(grep '^nospace' $TMP/ted.out); ed_need=$2; ed_free=$3; }
 	return $r
 }
+# Play a CD game (.cue) while it copies: gx-cart makes the files full size, copies
+# the data tracks first and says "ready"; the game starts then and the rest
+# (music) keeps copying. A music track not copied yet plays silent until it
+# is. After the game, any copying left is finished with progress (II cancels:
+# the unfinished game is removed). $1 = title, $2 = .cue on the cart,
+# $3 = library folder, $4 = the .cue's name there. 0 ok, else as ed_job.
+ed_play_early() {
+	et=$1; es=$2; ed=$3; eb=$4
+	log "everdrive: play while copying $es -> $ed"
+	rm -f $TMP/status.abort; : > $TMP/ted.out
+	status_show "$et" "Reading the EverDrive..." "-" cancel
+	mkdir -p "$ed" || return 1
+	nc=""; command -v nice > /dev/null && nc="nice -n 10"
+	$nc $GX_CART ted getset "$es" "$ed" --early > $TMP/ted.out 2>> "$LOG" & epid=$!
+	et0=$(cut -d. -f1 /proc/uptime); started=""
+	while kill -0 $epid 2>/dev/null; do
+		sleep 0.3
+		if [ -f $TMP/status.abort ]; then ed_kill_partial; return 2; fi
+		grep -qx ready $TMP/ted.out && { started=1; break; }
+		ra=$(sed -n 's/^readyat //p' $TMP/ted.out)
+		if ! grep -q '^file ' $TMP/ted.out && grep -q '^prepare ' $TMP/ted.out; then
+			status "$et" "Making room on the SD card..." "-" cancel; continue
+		fi
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		[ "$2" = copy ] && [ -n "$ra" ] && [ "$ra" -gt 0 ] || continue
+		d=$4; [ "$d" -gt "$ra" ] && d=$ra
+		el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); sub="Getting ready to play: $(mb_text $d) of $(mb_text $ra)"
+		[ "$d" -gt 0 ] && [ $el -ge 3 ] && { left=$(( el * (ra - d) / d )); sub="$sub  ·  $((left / 60)):$(printf %02d $((left % 60))) left"; }
+		status "$et" "$sub" $((d * 100 / ra)) cancel
+	done
+	if [ -z "$started" ]; then                                   # finished (or failed) before "ready"
+		wait $epid; r=$?
+		grep -v '^progress' $TMP/ted.out >> "$LOG"
+		[ $r = 0 ] || { ed_cleanup "$ed"; [ $r = 4 ] && { set -- $(grep '^nospace' $TMP/ted.out); ed_need=$2; ed_free=$3; }; return $r; }
+		status_close; focus_game "$ed/$eb"; run_game "$ed/$eb"; return 0
+	fi
+	log "everdrive: ready to play after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s, copying the rest while it runs"
+	status "$et" "Starting. Keep the EverDrive in until the copy finishes" 100 ""; sleep 2
+	status_close; focus_game "$ed/$eb"
+	run_game "$ed/$eb"
+	if kill -0 $epid 2>/dev/null; then                           # the game ended first: finish the copy
+		rm -f $TMP/status.abort
+		status_show "Finishing the copy" "$et" "-" cancel
+		while kill -0 $epid 2>/dev/null; do
+			sleep 0.5
+			if [ -f $TMP/status.abort ]; then ed_kill_partial; return 2; fi
+			set -- $(grep '^progress' $TMP/ted.out | tail -1)
+			[ "$2" = copy ] && status "Finishing the copy" "${et#Copying }: $(mb_text $4) of $(mb_text $5)" "$3" cancel
+		done
+	fi
+	wait $epid; r=$?
+	grep -v '^progress' $TMP/ted.out >> "$LOG"
+	if [ $r != 0 ]; then
+		log "everdrive: copy failed while playing (gx-cart $r): unfinished game removed"
+		ed_cleanup "$ed"
+		show_error "The copy didn't finish" "Play the game from the EverDrive tab again to copy it"
+		return 0
+	fi
+	log "everdrive: copy finished"
+	status_close; return 0
+}
+ed_kill_partial() {
+	kill $epid 2>/dev/null; wait $epid
+	ed_cleanup "$ed"; rm -f $TMP/status.abort; log "everdrive: copy cancelled"
+}
+# remove an unfinished game folder (only one gx-cart marked as being copied)
+ed_cleanup() {
+	rm -f "$1"/*.part
+	[ -f "$1/.archgx-copying" ] && { rm -f "$1"/* "$1/.archgx-copying"; }
+	rmdir "$1" 2>/dev/null
+}
 ed_fail() {   # $1 = ed_job's result
 	case $1 in
 	2) status_show "Copy cancelled" "" "" ""; sleep 2; status_close ;;
@@ -859,6 +930,12 @@ ed_action() {
 	play|copy)
 		b=$(basename "$2"); dd=$(ed_dest "$2")
 		[ -n "$dd" ] || { show_error "ArchGX can't play this file" "$b"; return; }
+		case "$1:$b" in
+		play:*.[cC][uU][eE])                                   # CD game: start while it copies
+			ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
+			[ $r = 0 ] || ed_fail $r
+			return ;;
+		esac
 		ed_job "Copying $(title_of "$b")" "$2" "$dd"; r=$?
 		[ $r = 0 ] || { ed_fail $r; return; }
 		sync

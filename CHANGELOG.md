@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta10: faster EverDrive copies, play CD games while they copy
+
+- With reader firmware 1.4.1, EverDrive copies use the reader's fast USB mode: about 470 KB/s from the PRO (beta9: about 265), so a full CD copies in about 21 minutes. The v2 uses it too. Older firmware keeps working at the old speed.
+- Play on a CD game (.cue) in the EverDrive tab copies the game's data first and starts it once that's in; the rest copies while you play (keep the EverDrive in until it finishes). A music track the game reaches before it's copied plays silent. .ccd and .chd are copied whole first.
+- `gx-cart ted speed` progress shows the real total.
+
 ## GP2.4-beta9: EverDrive tab (Works with Turbo EverDrive)
 
 - With the GX Reader board (reader firmware 1.3.1) and a Turbo EverDrive (PRO or v2) in the slot, an **EverDrive** tab shows the cart's SD card folders. Pick a game to play it, or copy it (or a whole folder) to the ArchGX library. CD games from the PRO (.cue with its tracks, .ccd, .chd) are copied to `CD Games`. Progress with time left; II cancels.

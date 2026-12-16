@@ -150,6 +150,7 @@ int main(int argc, char **argv)
     if (open_board()) { fprintf(stderr, "gx-cart: no GX Reader board (stock reader or not connected)\n"); return 2; }
     cin(C_INFO, info, 32);
     proto = info[4];
+    bulk_if = info[15]; bulk_tried = 0;
 
     if (!strcmp(cmd, "info")) {
         printf("board %c mode %s fw %.16s cart %d size %u mapper %s\n", info[5], info[6] ? "standalone" : "console",
