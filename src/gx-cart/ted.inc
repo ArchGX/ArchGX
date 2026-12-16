@@ -16,7 +16,7 @@
 #include <time.h>
 #include <ctype.h>
 
-enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ, C_STREAM };
+enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ, C_STREAM, C_PRO_MEMLOAD };
 #define PRO_FIFO  0x1FFFF0u
 #define PRO_FSTAT 0x1FFFF2u
 #define PRO_SSTAT 0x1FFFF3u
@@ -257,12 +257,58 @@ static int pro_ls(const char *path, ent_t **out)
     return n;
 }
 /* copy one file: memory path (fw 1.3: the MCU loads it into the cart's PSRAM, we read the memory port) */
+/* one memory load (FRD_MEM) of k bytes into RAM0, then the halt handshake; 0 ok, else why in *why */
+static int pro_memload(uint32_t k, const char **why)
+{
+    uint8_t m[12] = { 0x2B, 0xD4, 0xCB, 0x34, 0, 0, 0, 0, k, k >> 8, k >> 16, k >> 24 };   /* to RAM0 (0x0000000) */
+    double t0;
+    int e;
+    if (proto >= 5) {                                      /* fw 1.4.2: command, arm and exec in one request */
+        if (cout(C_PRO_MEMLOAD, m, 12, 0) != 12) { *why = "load request refused"; return -1; }
+    } else {
+        uint8_t z = 0;
+        if (pro_cmd(0xCB, m + 4, 8)) { *why = "send failed"; return -1; }
+        raw_wr(PRO_SSTAT, pe(0x02));                        /* halt handshake: arm, exec, wait */
+        pro_send(&z, 1);
+    }
+    t0 = now_s();
+    for (;;) {
+        int st = raw_rd(PRO_SSTAT);
+        if (st < 0) { *why = "status read failed"; return -1; }
+        if (!(pe(st) & 2)) break;
+        if (now_s() - t0 > 30) { *why = "busy for 30 s"; return -1; }
+        usleep(2000);
+    }
+    if ((e = pro_check(10))) { *why = e < 0 ? "no status reply" : "the cart reported an error"; return e; }
+    return 0;
+}
+/* after a failure: stop any stream, re-check the region lock, re-open the file at off */
+static int pro_recover(uint64_t off)
+{
+    uint8_t a[600], st[4];
+    uint32_t res = 0;
+    int e, i;
+    if (bulk_ok()) stream_abort();
+    if ((e = job(C_PRO_LOCK, &res))) { fprintf(stderr, "gx-cart: recover: lock failed (%d)\n", e); return -1; }
+    if ((res & 1) != (uint32_t)pro_e) fprintf(stderr, "gx-cart: recover: the cart's bit order had changed\n");
+    pro_e = res & 1;
+    for (i = 0; i < 3; i++) { uint8_t z[2] = { 0, 0 }; pro_send(z, 2); pro_drain(30); if (pro_status(st, 2.0) == 0) break; }
+    if (i == 3) { fprintf(stderr, "gx-cart: recover: no status reply\n"); return -1; }
+    pro_drain(50);
+    pro_cmd(0xCE, NULL, 0); pro_check(5);                  /* close, then open again and seek */
+    a[0] = 0x01;
+    if (pro_cmd(0xC9, a, 1 + put_str(a + 1, pro_path)) || pro_check(15)) { fprintf(stderr, "gx-cart: recover: can't reopen\n"); return -1; }
+    { uint8_t o4[4] = { off, off >> 8, off >> 16, off >> 24 };
+      if (pro_cmd(0xCF, o4, 4) || pro_check(5)) { fprintf(stderr, "gx-cart: recover: seek failed\n"); return -1; } }
+    return 0;
+}
 static int pro_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, uint64_t total, uint32_t *crc)
 {
     uint8_t a[600], buf[CHUNK];
     uint32_t size, c = 0xFFFFFFFFu;
     uint64_t n, got = 0;
-    int isdir, e;
+    int isdir, e, tries = 0;
+    off_t base = ftello(f);
     if ((e = pro_info(path, &size, &isdir)) || isdir) { fprintf(stderr, "gx-cart: %s: not found (%d)\n", path, e); return -1; }
     n = limit && limit < size ? limit : size;
     a[0] = 0x01;                                           /* FA_READ */
@@ -270,37 +316,44 @@ static int pro_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, ui
     while (got < n) {
         uint32_t k = n - got > (1u << 20) ? (1u << 20) : (uint32_t)(n - got), o;
         if (proto >= 3) {
-            uint8_t m[8] = { 0, 0, 0, 0, k, k >> 8, k >> 16, k >> 24 };   /* to RAM0 (0x0000000) */
-            uint8_t z = 0, ad[4] = { 0, 0, 0, 0 };
-            double t0;
-            if (pro_cmd(0xCB, m, 8)) return -1;
-            raw_wr(PRO_SSTAT, pe(0x02));                    /* halt handshake: arm, exec, wait */
-            pro_send(&z, 1);
-            t0 = now_s();
-            for (;;) { int s = raw_rd(PRO_SSTAT); if (s < 0) return -1; if (!(pe(s) & 2)) break;
-                       if (now_s() - t0 > 30) { fprintf(stderr, "gx-cart: memory load timed out\n"); return -1; } usleep(2000); }
-            if (pro_check(10)) { fprintf(stderr, "gx-cart: memory load failed\n"); return -1; }
-            if (cout(C_PRO_MEM_ADDR, ad, 4, 0) != 4) return -1;
-            if (bulk_ok()) {
-                static uint8_t big[65536];
-                if (stream_open(1, k)) return -1;
-                for (o = 0; o < k; ) {
-                    uint32_t q = k - o > sizeof big ? sizeof big : k - o, i;
-                    if (bulk_in(big, q)) { stream_abort(); fprintf(stderr, "gx-cart: bulk read failed\n"); return -1; }
-                    if (fwrite(big, 1, q, f) != q) { stream_abort(); return -1; }
-                    for (i = 0; i < q; i++) c = crc_tab[(c ^ big[i]) & 0xFF] ^ (c >> 8);
-                    o += q; *done += q; progress(*done, total);
+            /* one 1 MB block; on any failure: recover and redo the block (up to 3 times) */
+            uint8_t ad[4] = { 0, 0, 0, 0 };
+            uint32_t c0 = c;
+            uint64_t d0 = *done;
+            const char *why = NULL;
+            if (pro_memload(k, &why) == 0 && cout(C_PRO_MEM_ADDR, ad, 4, 0) == 4) {
+                if (bulk_ok()) {
+                    static uint8_t big[65536];
+                    if (stream_open(1, k)) why = "stream refused";
+                    for (o = 0; !why && o < k; ) {
+                        uint32_t q = k - o > sizeof big ? sizeof big : k - o, i;
+                        if (bulk_in(big, q)) { why = "bulk read failed"; break; }
+                        if (fwrite(big, 1, q, f) != q) { stream_abort(); fprintf(stderr, "gx-cart: write failed\n"); return -1; }
+                        for (i = 0; i < q; i++) c = crc_tab[(c ^ big[i]) & 0xFF] ^ (c >> 8);
+                        o += q; *done += q; progress(*done, total);
+                    }
+                } else {
+                    for (o = 0; !why && o < k; o += CHUNK) {
+                        int q = k - o > CHUNK ? CHUNK : (int)(k - o);
+                        if (cin(C_PRO_MEM_READ, buf, q) != q) { why = "memory read failed"; break; }
+                        if (fwrite(buf, 1, q, f) != (size_t)q) { fprintf(stderr, "gx-cart: write failed\n"); return -1; }
+                        { int i; for (i = 0; i < q; i++) c = crc_tab[(c ^ buf[i]) & 0xFF] ^ (c >> 8); }
+                        *done += q; progress(*done, total);
+                    }
                 }
-                got += k;
-                continue;
+            } else if (!why) why = "memory address refused";
+            if (why) {
+                fprintf(stderr, "gx-cart: block at %llu MB: %s\n", (unsigned long long)(got >> 20), why);
+                if (++tries > 3) { fprintf(stderr, "gx-cart: memory load failed (gave up after 3 retries)\n"); return -1; }
+                c = c0; *done = d0;
+                if (fseeko(f, base + (off_t)got, SEEK_SET)) { fprintf(stderr, "gx-cart: write failed\n"); return -1; }
+                while (pro_recover(got)) {                 /* the cart may need a while to answer again */
+                    if (++tries > 3) { fprintf(stderr, "gx-cart: memory load failed (no recovery)\n"); return -1; }
+                    sleep(1);
+                }
+                continue;                                  /* same block again */
             }
-            for (o = 0; o < k; o += CHUNK) {
-                int q = k - o > CHUNK ? CHUNK : (int)(k - o);
-                if (cin(C_PRO_MEM_READ, buf, q) != q) return -1;
-                if (fwrite(buf, 1, q, f) != (size_t)q) return -1;
-                { int i; for (i = 0; i < q; i++) c = crc_tab[(c ^ buf[i]) & 0xFF] ^ (c >> 8); }
-                *done += q; progress(*done, total);
-            }
+            if (tries) { fprintf(stderr, "gx-cart: block at %llu MB copied after %d retr%s\n", (unsigned long long)(got >> 20), tries, tries == 1 ? "y" : "ies"); tries = 0; }
         } else {                                           /* fw 1.2: FIFO path, 1536-byte blocks */
             for (o = 0; o < k; o += 1536) {
                 uint32_t q = k - o > 1536 ? 1536 : k - o;
@@ -507,6 +560,12 @@ static int ted_main(int argc, char **argv)
 {
     const char *sub = argc > 2 ? argv[2] : "";
     int rc, n, i;
+    if (proto >= 4) {                                      /* a gx-cart killed mid-stream leaves the board streaming */
+        uint8_t z[5] = { 0 }, t[4096];
+        int got;
+        cout(C_STREAM, z, 5, 0);
+        if (bulk_ok()) while (libusb_bulk_transfer(h, 0x86, t, sizeof t, &got, 100) == 0 && got > 0) { }
+    }
     if (!strcmp(sub, "detect")) {
         int k = proto >= 2 ? ted_detect() : 0;
         printf("ted %s\n", k == 1 ? "pro" : k == 2 ? "v2" : "none");

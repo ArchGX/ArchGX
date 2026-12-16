@@ -1885,6 +1885,14 @@ static void ig_draw(int mode, int sel, int tmode, int tsel, int cwhat, int csel,
             text(f_item, ig_items[i], i == sel ? ink : dim, W / 2, y, 1);
         }
         text(f_hint, "I  Select      II  Back", dim, W / 2, py + ph + H / 40, 1);
+        {   /* a game started from the EverDrive that is still copying (gx-start writes this) */
+            FILE *bf = fopen(GX_TMP "/bgcopy", "r");
+            char bl[200];
+            if (bf) {
+                if (fgets(bl, sizeof bl, bf)) { bl[strcspn(bl, "\n")] = 0; text(f_hint, bl, accent, W / 2, py + ph + H / 40 + TTF_FontHeight(f_hint) * 3 / 2, 1); }
+                fclose(bf);
+            }
+        }
     } else if (mode == IGM_TILES) {
         int gap = W / 40, tw = (W * 86 / 100 - gap * (NSLOTS + 1)) / NSLOTS, th = tw * 3 / 4, first;
         const char *head = tmode == IG_SAVE ? "Save State" : tmode == IG_LOAD ? "Load State" : "Rewind";
@@ -3075,7 +3083,9 @@ int main(int argc, char **argv)
                     if ((sl = strrchr(ed_dir, '/'))) *sl = 0; else ed_dir[0] = 0;
                     scan_library(); sel = 0; top = 0;
                     for (i = 0; i < ngames; i++) if (!strcmp(games[i].path, was)) { sel = i; break; }
-                } else if ((a == A_OK || a == A_RUN) && !strncmp(gp, "__ED__:play:", 12)) {  /* copy, then play */
+                } else if ((a == A_OK || a == A_RUN) && !strncmp(gp, "__ED__:play:", 12) && games[sel].check != C_OK) {
+                    mode = M_EDOPT; opt = 0;                               /* not in the library: play or copy? */
+                } else if ((a == A_OK || a == A_RUN) && !strncmp(gp, "__ED__:play:", 12)) {  /* in the library: play */
                     FILE *f = fopen(argv[2], "w");
                     if (f) { fprintf(f, "%s\n", gp); fclose(f); }
                     SDL_Log("exit: everdrive play %s", ed_file(sel));
@@ -3407,7 +3417,7 @@ int main(int argc, char **argv)
             else if (cur_tab == T_ED) {
                 char c2[700];
                 snprintf(c2, sizeof c2, "%s  -  %s%s", !strcmp(getenv("PCE_LAUNCHER_ED"), "pro") ? "Turbo EverDrive PRO" : "Turbo EverDrive",
-                         ed_dir[0] ? ed_dir : "SD card", nreal && REAL(sel) ? "" : "");
+                         ed_dir[0] ? (strrchr(ed_dir, '/') ? strrchr(ed_dir, '/') + 1 : ed_dir) : "SD card", "");
                 if (nreal && REAL(sel)) { size_t l = strlen(c2); snprintf(c2 + l, sizeof c2 - l, "  -  %d of %d", sel - npin + 1, nreal); }
                 text(f_hint, c2, dim, list_x + list_w, H * 5 / 100, 2);
             }
@@ -3494,8 +3504,8 @@ int main(int argc, char **argv)
                                                              : "I  Open folder       SELECT  Copy the whole folder       Left/Right  Tabs")
                        : games[sel].check == C_OK ? (ed_dir[0] ? "I / RUN  Play (it's in the library)       SELECT  Options       II  Back"
                                                               : "I / RUN  Play (it's in the library)       SELECT  Options       Left/Right  Tabs")
-                       : ed_dir[0] ? "I / RUN  Copy to the library and play       SELECT  Options       II  Back"
-                                   : "I / RUN  Copy to the library and play       SELECT  Options       Left/Right  Tabs",
+                       : ed_dir[0] ? "I / RUN  Play or copy to the library       II  Back"
+                                   : "I / RUN  Play or copy to the library       Left/Right  Tabs",
                  dim, W / 2, H * 91 / 100, 1);
         else text(f_hint, !REAL(sel) ? (!strcmp(games[sel].path, "__CART__") ? "I / RUN  Play the HuCard that is in the slot"
                                    : !strcmp(games[sel].path, "__RIPCD__") ? "I / RUN  Copy the CD to the SD card (first time only) and play it"
@@ -3530,7 +3540,8 @@ int main(int argc, char **argv)
             }
         }
         if (mode == M_EDOPT) {
-            static const char *fi[] = { "Play", "Copy to ArchGX", "Copy the whole folder", "Cancel" }, *di[] = { "Copy the whole folder to ArchGX", "Cancel" };
+            static const char *fi[] = { "Play", "Copy to library", "Copy the whole folder", "Cancel" }, *di[] = { "Copy the whole folder to library", "Cancel" };
+            const char *fi0 = games[sel].kind == K_CD && games[sel].check != C_OK ? "Play (starts while it copies)" : "Play";
             int isdir = games[sel].kind == K_DIR, nit = isdir ? 2 : 4;
             int pw = W * 50 / 100, ph = row_h * (nit + 2), px, py;
             panel(pw, ph, &px, &py);
@@ -3538,7 +3549,7 @@ int main(int argc, char **argv)
             for (i = 0; i < nit; i++) {
                 int y = py + row_h * (i + 1) + row_h / 4;
                 if (i == opt) fill(px + W / 60, y, pw - W / 30, row_h - 6, 255, 255, 255, 40);
-                text(f_item, isdir ? di[i] : fi[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
+                text(f_item, isdir ? di[i] : i == 0 ? fi0 : fi[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
             }
         }
         if (mode == M_USB) {
