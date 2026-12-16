@@ -146,7 +146,7 @@ int main(int argc, char **argv)
 
     crc_init();
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (!*cmd) { fprintf(stderr, "usage: gx-cart info|id|dump <out>|write <rom>|verify <rom>|erase|refresh|ted ...\n"); return 1; }
+    if (!*cmd) { fprintf(stderr, "usage: gx-cart info|id|dump <out>|write <rom>|verify <rom>|erase|refresh|bootsel|ted ...\n"); return 1; }
     if (open_board()) { fprintf(stderr, "gx-cart: no GX Reader board (stock reader or not connected)\n"); return 2; }
     cin(C_INFO, info, 32);
     proto = info[4];
@@ -158,6 +158,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (!strcmp(cmd, "refresh")) return cout(C_REFRESH, NULL, 0, 0) == 0 ? 0 : 1;
+    if (!strcmp(cmd, "bootsel")) return cout(C_BOOTSEL, NULL, 0, 0) == 0 ? 0 : 1;   /* restart into the RP2350 UF2 loader (gx-reader-update) */
     if (!info[7]) { fprintf(stderr, "gx-cart: no cart in the slot\n"); return 3; }
     if (!strcmp(cmd, "ted")) return ted_main(argc, argv);
 

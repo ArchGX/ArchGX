@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta11"
+#define ARCHGX_VERSION "GP2.4-beta12"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -581,6 +581,7 @@ static void scan_library(void)
         special("__PADTEST__", "Controller test");
         special("__NETWORK__", "Network (WiFi / SSH)");
         special("__UPDATES__", "Updates");
+        if (getenv("PCE_LAUNCHER_GXBOARD")) special("__READERFW__", "Reader firmware");
         special("__ABOUT__", "About");
         special("__REPORT__", "Save bug report");
         special("__RETROARCH__", "RetroArch (advanced)");
@@ -637,7 +638,7 @@ static int usb_check(void)
             while ((q = strrchr(real, '/')) && q != real) {   /* walk up to the USB device */
                 char v[16] = "";
                 snprintf(p, sizeof p, "%s/idVendor", real);
-                if ((f = fopen(p, "r"))) { if (fgets(v, sizeof v, f) && !strncmp(v, "2e25", 4)) reader = 1; fclose(f); break; }
+                if ((f = fopen(p, "r"))) { if (fgets(v, sizeof v, f) && (!strncmp(v, "2e25", 4) || !strncmp(v, "2e8a", 4))) reader = 1;   /* the reader, or its RP2350 loader */ fclose(f); break; }
                 *q = 0;
             }
             if (reader) continue;
@@ -3820,6 +3821,7 @@ int main(int argc, char **argv)
                                    : !strcmp(games[sel].path, "__NETWORK__") ? "I / RUN  WiFi (USB adapter) and remote access over SSH"
                                    : !strcmp(games[sel].path, "__ABOUT__") ? "I / RUN  Version and card space"
                                    : !strcmp(games[sel].path, "__UPDATES__") ? "I / RUN  Install an ArchGX update file (.gxu) from the SD card"
+                                   : !strcmp(games[sel].path, "__READERFW__") ? "I / RUN  Update the GX Reader board from a .uf2 file on the SD card"
                                    : !strncmp(games[sel].path, "__FLASH__:write", 15) ? "I / RUN  Choose a game; everything on the cart is replaced"
                                    : !strncmp(games[sel].path, "__FLASH__:erase", 15) ? "I / RUN  Empty the cart (asks first)"
                                    : !strncmp(games[sel].path, "__FLASH__:play", 14) ? "I / RUN  Play the game on the cart"

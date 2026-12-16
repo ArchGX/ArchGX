@@ -637,6 +637,7 @@ verify_library() {
 # plays, writes, backs up or erases the flash cart in the slot. An inserted
 # flash cart plays like any HuCard; an empty one opens the tab.
 GX_CART=/usr/bin/gx-cart
+RFW_BOARD=/userdata/reader-board        # "<rev> <usb port> <fw>" of the last GX Reader board seen (gx-reader-update)
 # Is the reader our board? Asked once per reader connection, so a stock reader
 # gets one unknown request per plug-in at most.
 gx_board() {
@@ -649,8 +650,9 @@ gx_board() {
 	[ -n "$key" ] || return 1
 	set -- $(cat $TMP/gxboard 2>/dev/null)
 	if [ "$1" != "$key" ]; then
-		if $GX_CART info >> "$LOG" 2>&1; then echo "$key yes" > $TMP/gxboard; log "reader: GX Reader board"
-		else echo "$key no" > $TMP/gxboard; log "reader: stock (no flash commands)"; fi
+		if out=$($GX_CART info 2>&1); then echo "$key yes" > $TMP/gxboard; log "reader: GX Reader board: $out"
+			set -- $out; echo "$2 ${key%%:*} $6" > $RFW_BOARD; sync       # "board B mode console fw 1.4.2-p2.4 ..."
+		else echo "$key no" > $TMP/gxboard; log "reader: stock (no flash commands): $out"; fi
 		set -- $(cat $TMP/gxboard)
 	fi
 	[ "$2" = yes ]
@@ -1225,7 +1227,7 @@ copy_watched() {
 # $2 when given. Prints the file name.
 bug_report() {
 	rd=$TMP/report; rm -rf $rd; mkdir -p $rd
-	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log wpa.log update.log; do
+	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log wpa.log update.log reader-update.log; do
 		[ -f "$LOGD/$f" ] && tail -c 2000000 "$LOGD/$f" > "$rd/$f"
 	done
 	{
@@ -1635,7 +1637,110 @@ usb_updates() {
 		cp "$f" "$UPD_DIR/$(basename "$f").part" && mv "$UPD_DIR/$(basename "$f").part" "$UPD_DIR/$(basename "$f")" &&
 			log "usb: update file $(basename "$f") copied"
 	done
+	for f in "$USB_MNT"/gxreader*.uf2 "$USB_MNT"/ArchGX/reader-fw/*.uf2 "$USB_MNT"/ArchGX/gxreader*.uf2; do   # GX Reader firmware
+		[ -f "$f" ] || continue
+		mkdir -p "$RFW_DIR"
+		cp "$f" "$RFW_DIR/$(basename "$f").part" && mv "$RFW_DIR/$(basename "$f").part" "$RFW_DIR/$(basename "$f")" &&
+			log "usb: reader firmware $(basename "$f") copied"
+	done
 	sync
+}
+
+# ------------------------------------------- GX Reader firmware (GP2.4-beta12)
+# .uf2 files in reader-fw/ on the SD card (WinSCP, or a USB stick's import).
+# gx-reader-update restarts the board into the RP2350's ROM loader and copies
+# the file onto it (see /usr/bin/gx-reader-update). Same tool over SSH.
+RFW_DIR=$ROM/reader-fw
+RFW_SEEN=$RFW_DIR/.offered
+RFW=/usr/bin/gx-reader-update
+rfw_installed() { set -- $(cat $RFW_BOARD 2>/dev/null); echo "$3"; }
+rfw_rev() { set -- $(cat $RFW_BOARD 2>/dev/null); echo "$1"; }
+# run gx-reader-update with the progress on screen: $@ = its arguments
+reader_fw_run() {
+	t="Updating the reader"
+	log "reader fw: gx-reader-update $*"
+	status_show "$t" "Starting..." 0 ""
+	: > $TMP/rfw.out
+	$RFW "$@" > $TMP/rfw.out 2>&1 &
+	pid=$!
+	while kill -0 $pid 2>/dev/null; do
+		l=$(grep '^step' $TMP/rfw.out | tail -1)
+		[ -n "$l" ] && { set -- $l; shift; p=$1; shift; status "$t" "$*" "$p" ""; }
+		sleep 0.3
+	done
+	wait $pid
+	rm -f $TMP/gxboard $TMP/tedkind                 # the board came back with a new firmware: ask it again
+	v=$(sed -n 's/^done //p' $TMP/rfw.out | tail -1)
+	if [ -n "$v" ]; then
+		log "reader fw: now $v"
+		status_show "Reader firmware updated" "Your GX Reader now runs $v" 100 ""; sleep 3; status_close; return 0
+	fi
+	e=$(sed -n 's/^error //p' $TMP/rfw.out | tail -1)
+	show_error "The reader couldn't be updated" "${e:-Unknown problem}. See logs/reader-update.log"; return 1
+}
+# newest file for this board: "version file", or nothing
+rfw_newest() { $RFW list 2>/dev/null | head -1; }
+# at start / back in the library: offer a newer file once
+reader_fw_offer() {
+	[ -d "$RFW_DIR" ] && gx_board || return
+	set -- $(rfw_newest); v=$1; f=$2
+	[ -n "$f" ] || return
+	k="$(basename "$f") $(stat -c %s "$f")"
+	grep -qxF "$k" $RFW_SEEN 2>/dev/null && return
+	echo "$k" >> $RFW_SEEN; sync
+	have=$(rfw_installed)
+	[ "$v" = "$have" ] && return
+	awk -v a="${v%%-*}" -v b="${have%%-*}" 'BEGIN { split(a, x, "."); split(b, y, ".");
+		for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }' || return
+	if [ "$(ask "Reader firmware $v is ready" "For your GX Reader Rev $(rfw_rev) (now ${have:-unknown}). Controllers and the cart slot pause for about 10 seconds" "Update now" "Later")" = 1 ]; then
+		reader_fw_run -y "$f"
+	fi
+}
+# Settings > Reader firmware
+reader_fw_menu() {
+	mkdir -p "$RFW_DIR"
+	gx_board || { show_error "No GX Reader board found" "Reader firmware updates need the GX Reader board"; return; }
+	have=$(rfw_installed); r=$(rfw_rev)
+	list=$TMP/rfw.list; $RFW list > $list 2>/dev/null
+	set --; i=0
+	while read -r v f; do
+		[ $i -lt 5 ] || break
+		if [ "$v" = "$have" ]; then set -- "$@" "Reinstall $v"; else set -- "$@" "Install $v"; fi
+		i=$((i+1))
+	done < $list
+	if [ $i -eq 0 ]; then
+		show_error "No reader firmware files yet" "Copy gxreader_$(echo "$r" | tr AB ab).uf2 to \"reader-fw\" on the SD card (WinSCP), or import it from a USB stick"
+		return
+	fi
+	c=$(ask "Reader firmware" "GX Reader Rev $r · installed ${have:-unknown}. Files in the reader-fw folder:" "$@" "Back")
+	[ -n "$c" ] && [ "$c" -le $i ] 2>/dev/null || return
+	line=$(sed -n "${c}p" $list)
+	reader_fw_run -y "${line#* }"
+}
+# the board is waiting in the RP2350 loader (an update was cut short, or a
+# blank board): flash it again. Never touches a loader while a reader is up,
+# or one on another USB port than the board was seen on.
+reader_fw_recover() {
+	for d in "$SYS"/bus/usb/devices/*; do
+		[ "$(cat "$d/idVendor" 2>/dev/null)" = 2e8a ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = 000f ] && break
+		d=""
+	done
+	[ -n "$d" ] || return
+	for x in "$SYS"/bus/usb/devices/*; do [ "$(cat "$x/idVendor" 2>/dev/null)" = $VID ] && return; done   # a reader is up: not ours
+	set -- $(cat $RFW_BOARD 2>/dev/null)
+	if [ -n "$1" ] && [ "$2" = "$(basename "$d")" ]; then
+		log "reader fw: board waiting in its loader at $2: recovering"
+		reader_fw_run recover
+		return
+	fi
+	k="loader $(basename "$d")"
+	grep -qxF "$k" $TMP/rfw.asked 2>/dev/null && return          # asked once per start
+	echo "$k" >> $TMP/rfw.asked
+	log "reader fw: an RP2350 loader at $(basename "$d") (board file: ${1:-none} ${2:-})"
+	case "$(ask "The reader is waiting for firmware" "A GX Reader board is in update mode. Which board is it?" "Rev A" "Rev B" "Leave it")" in
+	1) reader_fw_run recover A ;;
+	2) reader_fw_run recover B ;;
+	esac
 }
 
 # WiFi and SSH (GP2.4): off until switched on in Settings > Network
@@ -1647,6 +1752,7 @@ t=0
 while [ ! -f "$CART_FILE" ] && { [ $t -lt 8 ] || { [ $t -lt 20 ] && [ -n "$(reader_part)" ]; }; }; do
 	sleep 1; t=$((t+1))
 done
+reader_fw_recover
 [ -f "$CART_FILE" ] && play_cart
 update_result
 for p in check_firmware tgdumper-loading menu bte_fw_update_andrew; do
@@ -1665,8 +1771,11 @@ while :; do
 	if [ -n "$ED_TAB" ] && [ -n "$ed_now" ]; then export PCE_LAUNCHER_EDTAB=1 PCE_LAUNCHER_EDDIR="$ED_DIR"
 	else unset PCE_LAUNCHER_EDTAB PCE_LAUNCHER_EDDIR; fi
 	ED_TAB=""
+	if gx_board; then export PCE_LAUNCHER_GXBOARD=1; else unset PCE_LAUNCHER_GXBOARD; fi
 	rm -f $TMP/choice
 	update_offer
+	reader_fw_recover
+	reader_fw_offer
 	sort_root
 	verify_library
 	/usr/bin/pce-launcher "$GAMES" $TMP/choice >> $LOGD/launcher.log 2>&1
@@ -1679,6 +1788,7 @@ while :; do
 	0:__USB__:report:*) report_job "${choice#__USB__:report:}"; fails=0 ;;
 	0:__REPORT__)     report_job ""; fails=0 ;;
 	0:__UPDATES__)    update_menu; fails=0 ;;
+	0:__READERFW__)   reader_fw_menu; fails=0 ;;
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
 	0:__ED__:*)       m=${choice#__ED__:}; ed_action "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;

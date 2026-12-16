@@ -1,5 +1,14 @@
 # Changelog
 
+## GP2.4-beta12: GX Reader firmware updates from the console
+
+- Everything in beta11.
+- Update the GX Reader board without opening the console or plugging it into a PC. Put the `.uf2` file (`gxreader_a.uf2` or `gxreader_b.uf2`) in `reader-fw` on the SD card (WinSCP, or a USB stick's `ArchGX/reader-fw`). ArchGX offers a newer file once, and Settings > Reader firmware lists the files for your board.
+- Over SSH: `gx-reader-update` (newest file for this board), `gx-reader-update FILE.uf2`, `gx-reader-update list`, `gx-reader-update recover`.
+- How: the board restarts into the RP2350's own loader (in the chip's ROM), the file is copied onto it, and the board comes back with the new version, which is checked. Files are checked first (UF2 for the RP2350, intact, right board, version inside). Works with reader firmware 1.1.0 and newer; no reader firmware change.
+- If an update is cut short (power off), the board waits in its loader and ArchGX flashes it again at the next start. Log: `logs/reader-update.log` (in bug reports).
+- The loader's drive is never mistaken for a USB stick.
+
 ## GP2.4-beta11: reliable EverDrive copies while playing
 
 - Copies that run while a CD game plays no longer stop on a hiccup: each part that fails is retried (up to 3 times) and the reason logged. Reader firmware 1.4.2 loads each part in one step. A transfer left running by a cancelled copy is cleared, so the EverDrive tab no longer says "read failed" until the cart is re-inserted.
