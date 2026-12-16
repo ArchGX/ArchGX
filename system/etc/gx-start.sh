@@ -655,14 +655,22 @@ gx_board() {
 	fi
 	[ "$2" = yes ]
 }
-# Is the cart a flash cart we can write? Sets fl_size, fl_chip.
+# Is the cart a flash cart we can write? Sets fl_size, fl_chip. A chip that
+# answers but that the reader firmware has no size for sets fl_unknown (xx/yy).
 flash_info() {
+	fl_unknown=""
 	gx_board || return 1
-	set -- $($GX_CART id 2>>"$LOG")
-	[ "$1" = flash ] && [ "$2" = 1 ] && [ "${5:-0}" -gt 0 ] 2>/dev/null || return 1
+	idl=$($GX_CART id 2>>"$LOG")
+	set -- $idl
+	if ! { [ "$1" = flash ] && [ "$2" = 1 ] && [ "${5:-0}" -gt 0 ] 2>/dev/null; }; then
+		[ "$1" = flash ] && [ "$2" = 1 ] && fl_unknown=$(echo "$3/$4" | tr a-f A-F)
+		m="cart: not a recognised flash cart (gx-cart id: ${idl:-no answer})"   # raw line, once per cart
+		[ "$m" = "$(cat $TMP/flash_logged 2>/dev/null)" ] || { log "$m"; echo "$m" > $TMP/flash_logged; }
+		return 1
+	fi
 	fl_size=$5
 	case "$3$4" in
-	01d5) fl_chip=AM29F080 ;; 20f1) fl_chip=M29F080 ;; 01a4) fl_chip=AM29F040 ;;
+	01d5) fl_chip=AM29F080 ;; 04d5) fl_chip=MBM29F080A ;; 20f1) fl_chip=M29F080 ;; 01a4) fl_chip=AM29F040 ;;
 	c2a4) fl_chip=MX29F040 ;; bfb7) fl_chip=SST39SF040 ;; c2d6|c258) fl_chip=MX29F800 ;; 04d6|0458) fl_chip=MBM29F800 ;; 01d6|0158) fl_chip=Am29F800 ;; *) fl_chip="Flash $3/$4" ;;
 	esac
 	[ "$7" = retroblaster ] && fl_chip="$fl_chip (RetroBlaster)"
@@ -722,11 +730,11 @@ flash_write() {
 }
 
 # what the Flash cart tab shows: "state|chip|size|cart type|title" (state:
-# none, notflash, blank, game). Empty with the stock reader: no tab.
+# none, notflash, unknown, blank, game). Empty with the stock reader: no tab.
 flash_tab_info() {
 	gx_board || return 0
 	[ -f "$CART_FILE" ] || { echo "none||||"; return; }
-	flash_info || { echo "notflash||||"; return; }
+	flash_info || { [ -n "$fl_unknown" ] && echo "unknown|$fl_unknown|||" || echo "notflash||||"; return; }
 	case "$fl_chip" in *RetroBlaster*) ty="RetroBlaster cart" ;; *) ty="Guinea Pig Games cart" ;; esac
 	if cart_blank; then echo "blank|${fl_chip% (RetroBlaster)}|$(size_text $fl_size)|$ty|"
 	else echo "game|${fl_chip% (RetroBlaster)}|$(size_text $fl_size)|$ty|$(head -1 $TMP/flash_title 2>/dev/null)"; fi
@@ -736,7 +744,11 @@ flash_tab_info() {
 flash_action() {
 	FLASH_TAB=1                                          # back to the tab afterwards
 	if [ ! -f "$CART_FILE" ]; then show_error "No HuCard in the slot" "Insert a flash cart and try again"; return; fi
-	flash_info || { show_error "This HuCard isn't a flash cart" "Only flash carts can be written or erased"; return; }
+	if ! flash_info; then
+		if [ -n "$fl_unknown" ]; then show_error "Unknown flash chip $fl_unknown" "The GX Reader firmware can't write this chip yet"
+		else show_error "This HuCard isn't a flash cart" "Only flash carts can be written or erased"; fi
+		return
+	fi
 	log "flash: $1 ($fl_chip)"
 	case "$1" in
 	play)   FLASH_TAB=""; play_cart ;;

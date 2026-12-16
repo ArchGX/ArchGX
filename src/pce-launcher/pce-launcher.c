@@ -69,12 +69,12 @@ typedef struct { char *path; char *label; SDL_Texture *tex; int tw, th; int rece
 enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_FLASH, T_SET, T_N };   /* T_FLASH, T_SET: no games */
 static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Flash cart", "Settings" };
 /* Flash cart tab: only with the GX Reader upgrade board. gx-start sets
- * PCE_LAUNCHER_FLASH="state|chip|size|cart type|title" (state: none, notflash,
+ * PCE_LAUNCHER_FLASH="state|chip|size|cart type|title" (state: none, notflash, unknown,
  * blank, game); unset with the console's own reader, so the tab never shows. */
 static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int tab_shown(int t) { return t != T_FLASH || flash_on(); }
 static int no_games_tab(int t) { return t == T_FLASH || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta5"
+#define ARCHGX_VERSION "GP2.4-beta6"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -2780,7 +2780,7 @@ static void run_network(SDL_Texture *bg, const char *shot)
     static const char *countries[] = { "US", "CA", "MX", "GB", "IE", "DE", "FR", "ES", "IT", "NL", "SE", "AU", "NZ", "JP", "KR", "BR" };
     const int ncountries = (int)(sizeof countries / sizeof countries[0]);
     int sel = 0, view = 0, apsel = 0, aptop = 0, i;
-    Uint32 next = 0;
+    Uint32 next = 0, busy_since = 0;
     char note[160] = "";
     for (;;) {
         int a, wifi, ssh, rows = N_ROWS, row_h = H / 13, x0 = W / 10, x1 = W * 9 / 10, y0 = H * 22 / 100;
@@ -2877,6 +2877,7 @@ static void run_network(SDL_Texture *bg, const char *shot)
                 if (i == N_NET) {
                     if (!wifi) snprintf(val, sizeof val, "-");
                     else if (strcmp(net_get("adapter"), "yes")) snprintf(val, sizeof val, "No WiFi adapter found");
+                    else if (!strcmp(net_get("wpa"), "starting")) snprintf(val, sizeof val, "Adapter starting...");
                     else if (!strcmp(st, "COMPLETED")) snprintf(val, sizeof val, "%.40s  >", net_get("ssid"));
                     else if (st[0] && strcmp(st, "INACTIVE") && strcmp(st, "DISCONNECTED")) snprintf(val, sizeof val, "Connecting...  >");
                     else snprintf(val, sizeof val, "Choose  >");
@@ -2894,7 +2895,13 @@ static void run_network(SDL_Texture *bg, const char *shot)
                     text(f_hint, "Also works with scp and WinSCP (SCP mode). Turn it off when you don't need it.", dim, W / 2, y, 1);
                 }
             }
-            if (atoi(net_get("busy"))) text(f_item, "Working...", accent, W / 2, H * 84 / 100, 1);
+            if (!atoi(net_get("busy"))) busy_since = 0;
+            else if (!busy_since) busy_since = SDL_GetTicks();
+            if (busy_since && SDL_GetTicks() - busy_since > 60000)      /* a step that never returns */
+                text(f_hint, "Still working: if nothing changes, unplug the WiFi adapter and plug it back in", red, W / 2, H * 84 / 100, 1);
+            else if (busy_since) text(f_item, "Working...", accent, W / 2, H * 84 / 100, 1);
+            else if (wifi && !strcmp(net_get("wpa"), "starting"))
+                text(f_hint, "The WiFi adapter is still starting. If this lasts over a minute, unplug it and plug it back in", dim, W / 2, H * 84 / 100, 1);
             else if (note[0]) text(f_item, note, red, W / 2, H * 84 / 100, 1);
             text(f_hint, "I  Change      II  Back", dim, W / 2, H * 91 / 100, 1);
         }
@@ -3556,10 +3563,12 @@ int main(int argc, char **argv)
             for (q = buf; n < 5; n++) { f[n] = q; q = strchr(q, '|'); if (!q) { n++; break; } *q++ = 0; }
             const char *l1 = !strcmp(f[0], "none") ? "Insert a flash cart"
                            : !strcmp(f[0], "notflash") ? "This HuCard isn't a flash cart"
+                           : !strcmp(f[0], "unknown") ? "Unknown flash chip"
                            : !strcmp(f[0], "blank") ? "Empty flash cart"
                            : *f[4] ? f[4] : "Game not identified yet: play it once to name it";
             char l2[256] = "";
             if (!strcmp(f[0], "game") || !strcmp(f[0], "blank")) snprintf(l2, sizeof l2, "%s · %s · %s", f[1], f[2], f[3]);
+            else if (!strcmp(f[0], "unknown")) snprintf(l2, sizeof l2, "Chip %s · the GX Reader firmware can't write it yet", f[1]);
             else if (!strcmp(f[0], "none")) snprintf(l2, sizeof l2, "Write, back up or erase Guinea Pig Games and RetroBlaster flash carts");
             fill(list_x - W / 80, by, list_w + W / 40, bh, 40, 43, 56, 230);
             text(f_item, l1, white, list_x, by + H / 50, 0);

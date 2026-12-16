@@ -31,6 +31,8 @@ DB=/usr/bin/dropbearmulti
 mkdir -p $D $SSHD $RUN 2>/dev/null
 chmod 700 $SSHD 2>/dev/null
 
+# Daemons started under the lock get "9>&-" so they don't inherit (and keep
+# holding) it.
 lock() { exec 9> $RUN/lock; flock 9; }
 busy() { ! flock -n $RUN/lock true 2>/dev/null; }
 country() { c=$(get country); echo "${c:-US}"; }
@@ -67,19 +69,45 @@ modules_up() {
 running() { [ -f $RUN/$1.pid ] && kill -0 "$(cat $RUN/$1.pid)" 2>/dev/null; }
 
 dhcp_up() {
-	running dhcp || udhcpc -b -S -i "$1" -s /etc/gx-udhcpc.sh -p $RUN/dhcp.pid -t 0 -T 3 -A 5 > /dev/null 2>&1
+	running dhcp || udhcpc -b -S -i "$1" -s /etc/gx-udhcpc.sh -p $RUN/dhcp.pid -t 0 -T 3 -A 5 > /dev/null 2>&1 9>&-
 }
 
+# Start wpa_supplicant. It runs in the background rather than with -B: -B only
+# returns once the Realtek driver has answered wpa_supplicant's start-up
+# requests, which took minutes in beta1 and never came in beta5, and the lock
+# was held all that time ("Working..." for ever). Now we wait 20 s at most; if
+# it isn't ready by then, the daemon finishes the job when it is (wpa_ready).
+# wpa_supplicant brings the interface up itself (no "ip link set up" first) and
+# logs in detail (-d) until it is ready, so wpa.log shows where a start stops.
 wpa_up() {
 	i=$(iface); [ -n "$i" ] || return 1
-	if running wpa; then wcli reconnect > /dev/null; dhcp_up "$i"; return 0; fi
+	if running wpa; then
+		if [ -S $CTRL/$i ]; then wcli reconnect > /dev/null; dhcp_up "$i"; else log "wpa_supplicant still starting"; fi
+		return 0
+	fi
 	[ -f $WPA_CONF ] || printf 'ctrl_interface=%s\nupdate_config=1\n' $CTRL > $WPA_CONF
 	w=/userdata/rom/logs/wpa.log; [ -f $w ] && [ "$(stat -c %s $w)" -gt 262144 ] && mv $w $w.old
-	ip link set "$i" up 2>/dev/null
-	wpa_supplicant -B -t -f $w -i "$i" -D nl80211 -c $WPA_CONF -C $CTRL -P $RUN/wpa.pid >> $LOG 2>&1 || { log "wpa_supplicant failed"; return 1; }
-	wcli set country "$(country)" > /dev/null
-	dhcp_up "$i"
-	log "WiFi up on $i"
+	rm -f $RUN/wpa.ready $RUN/reconf
+	log "starting wpa_supplicant on $i"
+	wpa_supplicant -d -t -f $w -i "$i" -D nl80211 -c $WPA_CONF -C $CTRL > /dev/null 2>&1 9>&- &
+	echo $! > $RUN/wpa.pid
+	n=0; while [ ! -S $CTRL/$i ] && [ $n -lt 20 ] && running wpa; do sleep 1; n=$((n+1)); done
+	if ! running wpa; then rm -f $RUN/wpa.pid; log "wpa_supplicant stopped (see wpa.log)"; return 1; fi
+	if [ ! -S $CTRL/$i ]; then log "wpa_supplicant still starting after 20 s: waiting for the WiFi adapter"; return 0; fi
+	wpa_ready "$i"
+}
+
+# wpa_supplicant has finished starting (its control socket exists)
+wpa_ready() {
+	touch $RUN/wpa.ready
+	wcli log_level INFO > /dev/null
+	if [ "$(get wifi)" = 1 ]; then
+		[ -f $RUN/reconf ] && { wcli reconfigure > /dev/null; wcli reconnect > /dev/null; rm -f $RUN/reconf; }
+		dhcp_up "$1"
+		log "WiFi up on $1"
+	else
+		wcli disconnect > /dev/null; log "wpa_supplicant ready (WiFi is off)"
+	fi
 }
 
 # WiFi off: disconnect and drop the address. The interface itself stays up:
@@ -95,7 +123,7 @@ ssh_up() {
 	[ -f $RUN/ssh.pid ] && kill -0 "$(cat $RUN/ssh.pid)" 2>/dev/null && return 0
 	[ -s $SSHD/password ] || newpass
 	[ -f $SSHD/ed25519_host_key ] || $DB dropbearkey -t ed25519 -f $SSHD/ed25519_host_key > /dev/null 2>&1
-	$DB dropbear -r $SSHD/ed25519_host_key -P $RUN/ssh.pid -p 22 >> $LOG 2>&1 && log "SSH on"
+	$DB dropbear -r $SSHD/ed25519_host_key -P $RUN/ssh.pid -p 22 >> $LOG 2>&1 9>&- && log "SSH on"
 }
 
 ssh_down() { [ -f $RUN/ssh.pid ] && kill "$(cat $RUN/ssh.pid)" 2>/dev/null; rm -f $RUN/ssh.pid; }
@@ -114,6 +142,10 @@ daemon)
 	echo $$ > $RUN/daemon.pid
 	[ "$(get ssh)" = 1 ] && ssh_up
 	while :; do
+		i=$(iface)
+		if [ -n "$i" ] && running wpa && [ ! -f $RUN/wpa.ready ] && [ -S $CTRL/$i ] && flock -n $RUN/lock true; then
+			lock; log "wpa_supplicant finished starting"; wpa_ready "$i"; exec 9>&-
+		fi
 		if [ "$(get wifi)" = 1 ] && flock -n $RUN/lock true; then
 			# a supported dongle present (vendor:product in the driver's list)?
 			if ! grep -q '^8821au ' /proc/modules; then
@@ -133,6 +165,7 @@ status)
 	echo "busy=$(busy && echo 1 || echo 0)"
 	echo "country=$(country)"
 	echo "adapter=$([ -n "$i" ] && echo yes || echo no)"
+	running wpa && [ -n "$i" ] && [ ! -S $CTRL/$i ] && echo "wpa=starting"
 	if [ -n "$i" ] && [ -S $CTRL/$i ]; then
 		wcli status | sed -n 's/^wpa_state=/state=/p; s/^ssid=/ssid=/p'
 	fi
@@ -153,14 +186,16 @@ connect)
 		printf '}\n'
 	} > $WPA_CONF.new && chmod 600 $WPA_CONF.new && mv $WPA_CONF.new $WPA_CONF; sync
 	log "joining \"$GXNET_SSID\""
-	if running wpa; then wcli reconfigure > /dev/null; wcli reconnect > /dev/null; dhcp_up "$(iface)"; else wpa_up; fi ;;
+	if running wpa && [ -S $CTRL/"$(iface)" ]; then wcli reconfigure > /dev/null; wcli reconnect > /dev/null; dhcp_up "$(iface)"
+	elif running wpa; then touch $RUN/reconf; log "WiFi adapter still starting: joins when it is ready"
+	else wpa_up; fi ;;
 wifi)
 	lock
 	if [ "$2" = on ]; then put wifi 1; modules_up && wpa_up
 	else put wifi 0; wpa_down; log "WiFi off"; fi ;;
 country)
 	lock
-	case "$2" in [A-Z][A-Z]) put country "$2"; running wpa && wcli set country "$2" > /dev/null; log "country $2 (WiFi channels change at the next start)" ;; esac ;;
+	case "$2" in [A-Z][A-Z]) put country "$2"; log "country $2 (WiFi channels change at the next start)" ;; esac ;;
 ssh)
 	lock
 	case "$2" in

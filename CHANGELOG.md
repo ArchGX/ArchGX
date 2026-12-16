@@ -1,5 +1,14 @@
 # Changelog
 
+## GP2.4-beta6: WiFi start-up fix, more flash chips
+
+- WiFi no longer sticks on "Working...": wpa_supplicant starts in the background and the Network screen waits 20 s at most. A slow WiFi adapter shows "Adapter starting..." and finishes on its own.
+- WiFi and SSH background programs no longer keep holding the "one change at a time" lock.
+- wpa_supplicant brings the WiFi interface up itself, and logs in detail until it's ready, so `wpa.log` shows where a slow start stops.
+- The country is set only when the WiFi driver loads (the second, wpa_supplicant country step is gone).
+- After a minute of "Working...", the Network screen suggests unplugging the WiFi adapter and plugging it back in.
+- Flash cart tab: Fujitsu MBM29F080A (Tengu HuCard 2024) named. A chip the GX Reader firmware can't write yet shows as "Unknown flash chip xx/yy" instead of "not a flash cart". The reader's raw answer is logged for carts that aren't recognised.
+
 ## GP2.4-beta5: WiFi + flash carts together
 
 Merges the two GP2.4 lines (beta4 was never built):
