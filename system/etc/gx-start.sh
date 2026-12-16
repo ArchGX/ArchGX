@@ -1692,7 +1692,7 @@ reader_fw_offer() {
 	[ "$v" = "$have" ] && return
 	awk -v a="${v%%-*}" -v b="${have%%-*}" 'BEGIN { split(a, x, "."); split(b, y, ".");
 		for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }' || return
-	if [ "$(ask "Reader firmware $v is ready" "For your GX Reader Rev $(rfw_rev) (now ${have:-unknown}). Controllers and the cart slot pause for about 10 seconds" "Update now" "Later")" = 1 ]; then
+	if [ "$(ask "Reader firmware $v is ready" "Rev $(rfw_rev) board, now ${have:-unknown}. Controllers pause for about 10 seconds" "Update now" "Later")" = 1 ]; then
 		reader_fw_run -y "$f"
 	fi
 }
