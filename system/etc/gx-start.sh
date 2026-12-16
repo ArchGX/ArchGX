@@ -725,6 +725,7 @@ flash_write() {
 # none, notflash, blank, game). Empty with the stock reader: no tab.
 flash_tab_info() {
 	gx_board || return 0
+	ted_kind > /dev/null && return 0                # a Turbo EverDrive: no Flash cart tab, and never flash commands
 	[ -f "$CART_FILE" ] || { echo "none||||"; return; }
 	flash_info || { echo "notflash||||"; return; }
 	case "$fl_chip" in *RetroBlaster*) ty="RetroBlaster cart" ;; *) ty="Guinea Pig Games cart" ;; esac
@@ -736,6 +737,7 @@ flash_tab_info() {
 flash_action() {
 	FLASH_TAB=1                                          # back to the tab afterwards
 	if [ ! -f "$CART_FILE" ]; then show_error "No HuCard in the slot" "Insert a flash cart and try again"; return; fi
+	ted_kind > /dev/null && { show_error "This is a Turbo EverDrive, not a flash cart" "Its games are in the EverDrive tab"; return; }
 	flash_info || { show_error "This HuCard isn't a flash cart" "Only flash carts can be written or erased"; return; }
 	log "flash: $1 ($fl_chip)"
 	case "$1" in
@@ -750,7 +752,130 @@ flash_action() {
 	esac
 }
 
+# ------------------------------------------------------- Turbo EverDrive
+# Works with Turbo EverDrive PRO / CORE and v2, on the GX Reader board with
+# firmware 1.3 or later only (gx-cart reads the EverDrive's SD card through
+# the board; the stock reader can't, so none of this shows with it).
+# An EverDrive in the slot opens the EverDrive tab: its SD card's folders as
+# on the cart. A game played from it is copied into the library on the way
+# (US HuCards to TurboGrafx-16, others to PC Engine, CDs to CD Games/<game>),
+# so it plays from the SD card next time, with or without the EverDrive.
+# ted_kind: prints pro or v2 (asked once per cart insert), fails otherwise.
+ted_kind() {
+	gx_board || return 1
+	tk="$(cut -d' ' -f1 $TMP/gxboard 2>/dev/null):$(stat -c %Y "$CART_FILE" 2>/dev/null)"
+	set -- $(cat $TMP/tedkind 2>/dev/null)
+	if [ "$1" != "$tk" ] || [ -z "${tk##*:}" ]; then          # no dump file yet: ask every time
+		k=$($GX_CART ted detect 2>>"$LOG"); k=${k#ted }
+		[ "$k" = pro ] || [ "$k" = v2 ] || k=none
+		[ "$k" != none ] && [ "$2" != "$k" ] && log "cart: Turbo EverDrive ($k)"
+		echo "$tk $k" > $TMP/tedkind
+		set -- "$tk" "$k"
+	fi
+	[ "$2" = pro ] || [ "$2" = v2 ] || return 1
+	echo "$2"
+}
+# where a game file from the EverDrive goes in the library ("" = not a game)
+ed_dest() {
+	b=$(basename "$1")
+	case "$b" in
+	*.[cC][uU][eE]|*.[cC][cC][dD]|*.[cC][hH][dD]) echo "$F_CD/${b%.*}" ;;
+	*.[pP][cC][eE]|*.[sS][gG][xX]) tab_of "$b" ;;
+	esac
+}
+mb_text() { x=$(($1 * 10 / 1048576)); echo "$((x / 10)).$((x % 10)) MB"; }
+# Copy one game (with every file a .cue or .ccd names) off the EverDrive, with
+# progress, time left and II to cancel. $1 = title, $2 = file on the cart,
+# $3 = library folder. 0 ok, 1 error, 2 cancelled, 4 not enough space.
+ed_job() {
+	et=$1; es=$2; ed=$3
+	log "everdrive: copy $es -> $ed"
+	rm -f $TMP/status.abort; : > $TMP/ted.out
+	status_show "$et" "Reading the EverDrive..." "-" cancel
+	mkdir -p "$ed" || return 1
+	$GX_CART ted getset "$es" "$ed" > $TMP/ted.out 2>> "$LOG" & epid=$!
+	et0=$(cut -d. -f1 /proc/uptime)
+	while kill -0 $epid 2>/dev/null; do
+		sleep 0.3
+		if [ -f $TMP/status.abort ]; then
+			kill $epid 2>/dev/null; wait $epid
+			rm -f "$ed"/*.part; rmdir "$ed" 2>/dev/null
+			rm -f $TMP/status.abort; log "everdrive: copy cancelled"; return 2
+		fi
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		[ "$2" = copy ] || continue
+		el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); sub="$(mb_text $4) of $(mb_text $5)"
+		if [ "$4" -gt 0 ] && [ $el -ge 3 ] && [ "$3" -lt 100 ]; then
+			left=$(( el * ($5 - $4) / $4 )); sub="$sub  ·  $((left / 60)):$(printf %02d $((left % 60))) left"
+		fi
+		status "$et" "$sub" "$3" cancel
+	done
+	wait $epid; r=$?
+	grep -v '^progress' $TMP/ted.out >> "$LOG"
+	rm -f "$ed"/*.part
+	[ $r = 0 ] || rmdir "$ed" 2>/dev/null
+	[ $r = 4 ] && { set -- $(grep '^nospace' $TMP/ted.out); ed_need=$2; ed_free=$3; }
+	return $r
+}
+ed_fail() {   # $1 = ed_job's result
+	case $1 in
+	2) status_show "Copy cancelled" "" "" ""; sleep 2; status_close ;;
+	4) show_error "Not enough space on the SD card" "$(mb_text ${ed_need:-0}) needed, $(mb_text ${ed_free:-0}) free" ;;
+	*) show_error "Copying from the EverDrive failed" "Check its SD card, re-insert the cart and try again" ;;
+	esac
+}
+# the game files in a folder of the EverDrive, one level of subfolders deep
+# (a folder of CD games): "path" lines
+ed_games_in() {
+	$GX_CART ted ls "$1" 2>>"$LOG" | while read -r t rest; do
+		case "$t" in
+		f) n=${rest#* }; case "$n" in *.[pP][cC][eE]|*.[sS][gG][xX]|*.[cC][uU][eE]|*.[cC][cC][dD]|*.[cC][hH][dD]) echo "${1:+$1/}$n" ;; esac ;;
+		d) [ "$2" = deep ] || continue
+		   $GX_CART ted ls "${1:+$1/}$rest" 2>>"$LOG" < /dev/null | while read -r t2 r2; do
+			n2=${r2#* }
+			[ "$t2" = f ] && case "$n2" in *.[cC][uU][eE]|*.[cC][cC][dD]|*.[cC][hH][dD]) echo "${1:+$1/}$rest/$n2" ;; esac
+		   done ;;
+		esac
+	done
+}
+# EverDrive tab actions: play, copy (one game), copydir (a whole folder)
+ed_action() {
+	ED_TAB=1
+	case "$2" in */*) ED_DIR=${2%/*} ;; *) ED_DIR="" ;; esac       # back to the same folder afterwards
+	ted_kind > /dev/null || { show_error "No Turbo EverDrive in the slot" "Insert it and try again"; return; }
+	case "$1" in
+	play|copy)
+		b=$(basename "$2"); dd=$(ed_dest "$2")
+		[ -n "$dd" ] || { show_error "ArchGX can't play this file" "$b"; return; }
+		ed_job "Copying $(title_of "$b")" "$2" "$dd"; r=$?
+		[ $r = 0 ] || { ed_fail $r; return; }
+		sync
+		if [ "$1" = play ]; then status_close; focus_game "$dd/$b"; run_game "$dd/$b"
+		else status_show "$(title_of "$b") is in the library" "${dd#$GAMES/}" 100 ""; sleep 2; status_close; fi ;;
+	copydir)
+		ED_DIR=$(dirname "/$2"); ED_DIR=${ED_DIR#/}
+		status_show "Reading the EverDrive..." "$2" "-" ""
+		ed_games_in "$2" deep > $TMP/ed.list
+		n=$(wc -l < $TMP/ed.list); i=0; ok=0; r=0
+		[ "$n" -gt 0 ] || { show_error "No games in this folder" "$2"; return; }
+		while read -r g; do
+			i=$((i + 1)); b=$(basename "$g"); dd=$(ed_dest "$g")
+			case "$b" in *.[pP][cC][eE]|*.[sS][gG][xX]) in_library "$b" && { ok=$((ok + 1)); continue; } ;; esac
+			ed_job "Copying $i of $n: $(title_of "$b")" "$g" "$dd" < /dev/null; r=$?
+			[ $r = 0 ] || break
+			ok=$((ok + 1))
+		done < $TMP/ed.list
+		sync
+		log "everdrive: folder $2: $ok of $n games in the library"
+		if [ $r = 0 ]; then status_show "$n game$( [ $n = 1 ] || echo s) in the library" "$2" 100 ""; sleep 2; status_close
+		else ed_fail $r; fi ;;
+	esac
+}
+
 play_cart() {
+	if ted_kind > /dev/null; then              # a Turbo EverDrive: its own tab, not a HuCard to dump
+		log "cart: Turbo EverDrive in the slot: EverDrive tab"; status_close; ED_TAB=1; ED_DIR=""; return
+	fi
 	status_show "Reading HuCard..." "" "-"          # the reader's own read: no progress visible
 	cart_ready 30 || { show_error "Could not read the HuCard" "Check the card and try again"; return; }
 	FLASH_CART=""
@@ -1253,6 +1378,11 @@ while :; do
 	fi_now=$(flash_tab_info)                        # GX Reader board: the Flash cart tab
 	if [ -n "$fi_now" ]; then export PCE_LAUNCHER_FLASH="$fi_now"; else unset PCE_LAUNCHER_FLASH; fi
 	if [ -n "$FLASH_TAB" ]; then export PCE_LAUNCHER_FLASHTAB=1; FLASH_TAB=""; else unset PCE_LAUNCHER_FLASHTAB; fi
+	ed_now=$(ted_kind)                              # GX Reader board + Turbo EverDrive: the EverDrive tab
+	if [ -n "$ed_now" ]; then export PCE_LAUNCHER_ED=$ed_now; else unset PCE_LAUNCHER_ED; fi
+	if [ -n "$ED_TAB" ] && [ -n "$ed_now" ]; then export PCE_LAUNCHER_EDTAB=1 PCE_LAUNCHER_EDDIR="$ED_DIR"
+	else unset PCE_LAUNCHER_EDTAB PCE_LAUNCHER_EDDIR; fi
+	ED_TAB=""
 	rm -f $TMP/choice
 	sort_root
 	verify_library
@@ -1266,6 +1396,7 @@ while :; do
 	0:__USB__:report:*) report_job "${choice#__USB__:report:}"; fails=0 ;;
 	0:__REPORT__)     report_job ""; fails=0 ;;
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
+	0:__ED__:*)       m=${choice#__ED__:}; ed_action "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;
 	*)              fails=$((fails+1)); log "picker exited ($rc)"; ensure_display
