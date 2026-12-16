@@ -1,5 +1,12 @@
 # Changelog
 
+## GP2.4-beta11: reliable EverDrive copies while playing
+
+- Copies that run while a CD game plays no longer stop on a hiccup: each part that fails is retried (up to 3 times) and the reason logged. Reader firmware 1.4.2 loads each part in one step. A transfer left running by a cancelled copy is cleared, so the EverDrive tab no longer says "read failed" until the cart is re-inserted.
+- The in-game menu shows the copy's progress. If you quit before it finishes: "Still copying … Keep copying / Stop and delete it".
+- I on an EverDrive game that isn't in the library: Play (for CDs, "Play (starts while it copies)") / Copy to library / Copy the whole folder / Cancel.
+- The EverDrive header shows just the current folder name.
+
 ## GP2.4-beta10: faster EverDrive copies, play CD games while they copy
 
 - With reader firmware 1.4.1, EverDrive copies use the reader's fast USB mode: about 470 KB/s from the PRO (beta9: about 265), so a full CD copies in about 21 minutes. The v2 uses it too. Older firmware keeps working at the old speed.

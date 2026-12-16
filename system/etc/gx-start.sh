@@ -841,8 +841,7 @@ ed_play_early() {
 	rm -f $TMP/status.abort; : > $TMP/ted.out
 	status_show "$et" "Reading the EverDrive..." "-" cancel
 	mkdir -p "$ed" || return 1
-	nc=""; command -v nice > /dev/null && nc="nice -n 10"
-	$nc $GX_CART ted getset "$es" "$ed" --early > $TMP/ted.out 2>> "$LOG" & epid=$!
+	$GX_CART ted getset "$es" "$ed" --early > $TMP/ted.out 2>> "$LOG" & epid=$!   # normal priority: low priority starved it during play
 	et0=$(cut -d. -f1 /proc/uptime); started=""
 	while kill -0 $epid 2>/dev/null; do
 		sleep 0.3
@@ -868,8 +867,19 @@ ed_play_early() {
 	log "everdrive: ready to play after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s, copying the rest while it runs"
 	status "$et" "Starting. Keep the EverDrive in until the copy finishes" 100 ""; sleep 2
 	status_close; focus_game "$ed/$eb"
+	ed_bgstatus "${et#Copying }" &                                # progress line for the in-game menu
+	bgpid=$!
 	run_game "$ed/$eb"
-	if kill -0 $epid 2>/dev/null; then                           # the game ended first: finish the copy
+	kill $bgpid 2>/dev/null; wait $bgpid 2>/dev/null; rm -f $TMP/bgcopy
+	if kill -0 $epid 2>/dev/null; then                           # the game ended first: keep copying unless stopped
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); sub="${3:-0}% copied"
+		[ "${4:-0}" -gt 0 ] && { left=$(( el * ($5 - $4) / $4 )); sub="$sub  ·  $((left / 60)):$(printf %02d $((left % 60))) left"; }
+		if [ "$(ask "Still copying ${et#Copying }" "$sub. It keeps copying unless you stop it" "Keep copying" "!Stop and delete it")" = 2 ]; then
+			log "everdrive: copy stopped after the game"; ed_kill_partial
+			status_show "Copy stopped" "The unfinished game was removed" "" ""; sleep 2; status_close
+			return 0
+		fi
 		rm -f $TMP/status.abort
 		status_show "Finishing the copy" "$et" "-" cancel
 		while kill -0 $epid 2>/dev/null; do
@@ -889,6 +899,19 @@ ed_play_early() {
 	fi
 	log "everdrive: copy finished"
 	status_close; return 0
+}
+# while a game runs: the copy's progress in $TMP/bgcopy, shown in the in-game menu (RUN + SELECT)
+ed_bgstatus() {
+	bgname=$1
+	while kill -0 $epid 2>/dev/null; do
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		if [ "$2" = copy ] && [ "${4:-0}" -gt 0 ]; then
+			el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); left=$(( el * ($5 - $4) / $4 ))
+			printf 'Copying %s: %s%%  ·  %s:%02d left\n' "$bgname" "$3" $((left / 60)) $((left % 60)) > $TMP/bgcopy.new && mv $TMP/bgcopy.new $TMP/bgcopy
+		fi
+		sleep 2
+	done
+	rm -f $TMP/bgcopy
 }
 ed_kill_partial() {
 	kill $epid 2>/dev/null; wait $epid
