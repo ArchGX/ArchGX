@@ -15,12 +15,14 @@
 #include <time.h>
 #include <ctype.h>
 
-enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ };
+enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ, C_STREAM };
 #define PRO_FIFO  0x1FFFF0u
 #define PRO_FSTAT 0x1FFFF2u
 #define PRO_SSTAT 0x1FFFF3u
 
 static int proto;                       /* board protocol (INFO byte 4) */
+static int bulk_if = -1;                /* protocol 4: the bulk interface (INFO byte 15); -1 = control reads */
+static int bulk_tried;
 static int ted_kind;                    /* 1 PRO, 2 v2 */
 static int pro_e;                       /* PRO bus bit order: 1 = reversed */
 
@@ -54,6 +56,38 @@ static void progress(uint64_t done, uint64_t total)
     static int last = -1; static double lt;
     int pct = total ? (int)(done * 100 / total) : 100;
     if (pct != last || now_s() - lt > 1) { printf("progress copy %d %llu %llu\n", pct, (unsigned long long)done, (unsigned long long)total); last = pct; lt = now_s(); }
+}
+
+/* -------- fw 1.4 streaming: the board reads the cart while the previous 4 KB goes out over bulk */
+static int bulk_ok(void)
+{
+    if (!bulk_tried) {
+        bulk_tried = 1;
+        if (proto >= 4 && !getenv("GX_CART_NOBULK") && libusb_claim_interface(h, bulk_if) == 0) bulk_if |= 0x100;
+    }
+    return (bulk_if & 0x100) != 0;
+}
+static int stream_open(int src, uint32_t n)
+{
+    uint8_t a[5] = { src, n, n >> 8, n >> 16, n >> 24 };
+    return cout(C_STREAM, a, 5, 0) == 5 ? 0 : -1;
+}
+static void stream_abort(void)
+{
+    uint8_t a[5] = { 0 }, t[4096];
+    int got;
+    cout(C_STREAM, a, 5, 0);
+    while (libusb_bulk_transfer(h, 0x86, t, sizeof t, &got, 200) == 0 && got > 0) { }
+}
+static int bulk_in(uint8_t *d, int n)
+{
+    int got;
+    while (n > 0) {
+        if (libusb_bulk_transfer(h, 0x86, d, n, &got, 5000) != 0 && got <= 0) return -1;
+        if (got <= 0) return -1;
+        d += got; n -= got;
+    }
+    return 0;
 }
 
 /* -------- detection (read-only) */
@@ -239,6 +273,19 @@ static int pro_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, ui
                        if (now_s() - t0 > 30) { fprintf(stderr, "gx-cart: memory load timed out\n"); return -1; } usleep(2000); }
             if (pro_check(10)) { fprintf(stderr, "gx-cart: memory load failed\n"); return -1; }
             if (cout(C_PRO_MEM_ADDR, ad, 4, 0) != 4) return -1;
+            if (bulk_ok()) {
+                static uint8_t big[65536];
+                if (stream_open(1, k)) return -1;
+                for (o = 0; o < k; ) {
+                    uint32_t q = k - o > sizeof big ? sizeof big : k - o, i;
+                    if (bulk_in(big, q)) { stream_abort(); fprintf(stderr, "gx-cart: bulk read failed\n"); return -1; }
+                    if (fwrite(big, 1, q, f) != q) { stream_abort(); return -1; }
+                    for (i = 0; i < q; i++) c = crc_tab[(c ^ big[i]) & 0xFF] ^ (c >> 8);
+                    o += q; *done += q; progress(*done, total);
+                }
+                got += k;
+                continue;
+            }
             for (o = 0; o < k; o += CHUNK) {
                 int q = k - o > CHUNK ? CHUNK : (int)(k - o);
                 if (cin(C_PRO_MEM_READ, buf, q) != q) return -1;
@@ -267,6 +314,12 @@ static int pro_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, ui
 static uint32_t fat0, data0, spc, root_clus;
 static int v2_sectors(uint32_t lba, int cnt, uint8_t *dst)
 {
+    if (cnt >= 8 && bulk_ok()) {
+        uint8_t l[4] = { lba, lba >> 8, lba >> 16, lba >> 24 };
+        if (cout(C_TED2_LBA, l, 4, 0) != 4 || stream_open(2, 512u * cnt)) return -1;
+        if (bulk_in(dst, 512 * cnt)) { stream_abort(); return -1; }
+        return 0;
+    }
     while (cnt > 0) {
         int k = cnt > 8 ? 8 : cnt;
         uint8_t l[4] = { lba, lba >> 8, lba >> 16, lba >> 24 };
@@ -399,7 +452,8 @@ static int v2_ls(const char *path, ent_t **out)
 }
 static int v2_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, uint64_t total, uint32_t *crc)
 {
-    static uint8_t buf[8 * 512];
+    static uint8_t buf[64 * 512];
+    int run = bulk_ok() ? 64 : 8;
     ent_t e; uint32_t first, c, cl = 0xFFFFFFFFu;
     uint64_t n, got = 0;
     if (v2_find(path, &e, &first) || e.dir) { fprintf(stderr, "gx-cart: %s: not found\n", path); return -1; }
@@ -407,7 +461,7 @@ static int v2_get(const char *path, FILE *f, uint64_t limit, uint64_t *done, uin
     for (c = first; c >= 2 && c < 0x0FFFFFF8 && got < n; c = v2_next(c)) {
         uint32_t k = 0;
         while (k < spc && got < n) {
-            int cnt = spc - k > 8 ? 8 : spc - k;
+            int cnt = (int)(spc - k) > run ? run : (int)(spc - k);
             uint64_t want = (uint64_t)cnt * 512, i;
             if (want > n - got) { want = n - got; cnt = (int)((want + 511) / 512); }
             if (v2_sectors(data0 + (c - 2) * spc + k, cnt, buf)) return -1;
@@ -537,7 +591,7 @@ static int ted_main(int argc, char **argv)
         n = size < (1u << 20) ? size : (1u << 20);
         t0 = now_s();
         if (t_get(argv[3], f, n, &done, n, NULL)) return 1;
-        printf("speed %s %.1f KB/s (%llu bytes)\n", ted_kind == 1 ? (proto >= 3 ? "pro-memory" : "pro-fifo") : "v2",
+        printf("speed %s%s %.1f KB/s (%llu bytes)\n", ted_kind == 1 ? (proto >= 3 ? "pro-memory" : "pro-fifo") : "v2", bulk_ok() ? "-bulk" : "",
                n / 1024.0 / (now_s() - t0), (unsigned long long)n);
         return 0;
     }
