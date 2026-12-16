@@ -103,6 +103,14 @@ done
 cp "$RA/gfx/video_filters/ArchGX_Scanlines.filt" "$RA/gfx/video_filters/Blargg_NTSC_SNES_Composite.filt" \
 	"$PAY/usr/lib/retroarch/filters/video/"
 
+echo "== gx-update (installs signed updates on the console; Go, from installer/app)"
+command -v go > /dev/null || { echo "error: Go is needed for gx-update" >&2; exit 1; }
+KEY=$(cat "$TOP/keys/archgx-signing.pub")
+case "$KEY" in archgx-pub-1:*) ;; *) echo "error: keys/archgx-signing.pub is not an ArchGX public key" >&2; exit 1 ;; esac
+mkdir -p "$PAY/usr/bin"
+( cd "$TOP/installer/app" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -tags gxupdate -trimpath \
+	-ldflags "-s -w -X main.signingKey=$KEY" -o "$PAY/usr/bin/gx-update" . )
+
 echo "== system files"
 for f in gx-start.sh gx-reset.sh fix_storage.sh; do install -m 755 "$TOP/system/etc/$f" "$PAY/etc/$f"; done
 for f in gx-retroarch.cfg gx-retroarch-advanced.cfg gx-resume.cfg; do install -m 644 "$TOP/system/etc/$f" "$PAY/etc/$f"; done
@@ -118,6 +126,7 @@ if [ -n "${NET_OUT:-}" ]; then
 	mkdir -p "$PAY/usr/lib/archgx/modules"
 	install -m 644 "$NET_OUT/lib/modules/cfg80211.ko" "$NET_OUT/lib/modules/8821au.ko" "$PAY/usr/lib/archgx/modules/"
 	install -m 755 "$NET_OUT/wpa_supplicant" "$NET_OUT/wpa_cli" "$NET_OUT/dropbearmulti" "$PAY/usr/bin/"
+	mkdir -p "$PAY/usr/libexec"; install -m 755 "$NET_OUT/sftp-server" "$PAY/usr/libexec/"   # Dropbear runs it for SFTP
 	# USB IDs the WiFi driver handles, from its module aliases
 	strings -a "$NET_OUT/lib/modules/8821au.ko" | sed -n 's/^alias=\(usb:v[0-9A-F]*p[0-9A-F]*\).*/\1/p' | sort -u > "$PAY/usr/share/archgx/wifi-ids.txt"
 else
@@ -126,7 +135,8 @@ fi
 
 echo "== checks"
 bad=0
-for b in "$PAY"/usr/bin/* "$PAY"/usr/lib/retroarch/filters/video/*.so "$PAY"/usr/lib/libretro/*.so; do
+for b in "$PAY"/usr/bin/* "$PAY"/usr/libexec/* "$PAY"/usr/lib/retroarch/filters/video/*.so "$PAY"/usr/lib/libretro/*.so; do
+	[ "$(basename "$b")" = gx-update ] && continue          # static (Go): no glibc
 	v=$(arm-linux-gnueabihf-objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
 	[ -z "$v" ] && continue
 	if [ "$(printf '%s\nGLIBC_2.26\n' "$v" | sort -V | tail -1)" != "GLIBC_2.26" ]; then

@@ -1000,7 +1000,7 @@ copy_watched() {
 # $2 when given. Prints the file name.
 bug_report() {
 	rd=$TMP/report; rm -rf $rd; mkdir -p $rd
-	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log wpa.log; do
+	for f in gx-start.log gx-start.log.1 retroarch.log retroarch.log.1 launcher.log ingame.log weston.log last-session.txt last-cart.crc usb.log usb-tree.log net.log wpa.log update.log; do
 		[ -f "$LOGD/$f" ] && tail -c 2000000 "$LOGD/$f" > "$rd/$f"
 	done
 	{
@@ -1065,6 +1065,7 @@ usb_job() {
 		show_error "Can't read this USB stick" "Use a stick formatted as FAT32"; return
 	fi
 	status_close
+	[ $mode = import ] && usb_updates
 	sel=$TMP/usb.sel; rm -f $sel
 	if [ $mode = import ]; then /usr/bin/pce-launcher --pick import $USB_MNT $sel >> $LOGD/launcher.log 2>&1
 	else /usr/bin/pce-launcher --pick export "$GAMES" $sel >> $LOGD/launcher.log 2>&1; fi
@@ -1275,6 +1276,143 @@ usb_watch() {
 }
 usb_watch &
 
+# ------------------------------------------------------- updates (GP2.4-beta8)
+# Signed update files (archgx-<version>.gxu, made with archgx-sign) in
+# updates/ on the SD card: copied there with WinSCP/SCP, or from a USB stick
+# by the USB menu's import. gx-update checks the signature, builds the new
+# system on the SD card (the running one is untouched), then writes it to the
+# system partition from a copy of itself in RAM and restarts the console.
+UPD_DIR=$ROM/updates
+UPD_WORK=$ROM/.update                 # the new system while it's prepared
+UPD_SEEN=$UPD_DIR/.offered            # files already offered at start
+UPD_LOG=$LOGD/update.log
+ulog() { echo "$(date '+%F %T') $*" >> $UPD_LOG; sync; }
+cur_version() { sed 's/^ArchGX //' /etc/archgx-release 2>/dev/null; }
+
+# after a restart: say how the last update went
+update_result() {
+	[ -f $UPD_WORK/result ] || { rm -rf $UPD_WORK; return; }
+	set -- $(cat $UPD_WORK/result); r=$1; v=$2
+	if [ "$r" = writing ] && [ "$v" = "$(cur_version)" ]; then r=ok; fi   # written; stopped before saying so
+	case "$r" in
+	ok)	ulog "now running $v"; log "update: now running $v"
+		for f in "$UPD_DIR"/*.gxu; do                   # that version's file isn't needed any more
+			[ -f "$f" ] && [ "$(/usr/bin/gx-update check "$f" 2>/dev/null | cut -d' ' -f2)" = "$v" ] && rm -f "$f"
+		done
+		status_show "Updated to $v" "Your games and saves are as you left them" 100 ""; sleep 3; status_close ;;
+	*)	ulog "last update did not finish: $(cat $UPD_WORK/result)"
+		show_error "The last update didn't finish" "Still running $(cur_version). Try installing it again" ;;
+	esac
+	rm -rf $UPD_WORK; sync
+}
+
+# "version<TAB>file" for every valid update file; bad ones are logged once
+update_list() {
+	for f in "$UPD_DIR"/*.gxu; do
+		[ -f "$f" ] || continue
+		if out=$(/usr/bin/gx-update check "$f" 2>/dev/null); then
+			set -- $out; printf '%s\t%s\n' "$2" "$f"
+		else
+			m="$(basename "$f"): $(echo "$out" | sed 's/^error //')"
+			grep -qxF "bad $m" $UPD_SEEN 2>/dev/null || { echo "bad $m" >> $UPD_SEEN; ulog "not installable: $m"; }
+		fi
+	done
+}
+
+# install one file: $1 = version, $2 = file. Returns only if it failed.
+update_install() {
+	v=$1; f=$2; t="Installing $v"
+	ulog "installing $v from $(basename "$f") (running $(cur_version))"; log "update: installing $v"
+	status_show "$t" "Checking the update..." 0 ""
+	rm -rf $UPD_WORK; : > $TMP/upd.out
+	/usr/bin/gx-update prepare "$f" $UPD_WORK > $TMP/upd.out 2>&1 &
+	pid=$!
+	while kill -0 $pid 2>/dev/null; do
+		set -- $(grep '^progress' $TMP/upd.out | tail -1)
+		[ "$2" = build ] && status "$t" "Building the new system (step 2 of 3)" $(($3 * 9 / 10)) ""
+		sleep 0.5
+	done
+	wait $pid; rc=$?
+	cat $TMP/upd.out | grep -v '^progress' >> $UPD_LOG
+	if [ $rc -ne 0 ] || ! grep -q '^ready' $TMP/upd.out; then
+		e=$(sed -n 's/^error //p' $TMP/upd.out | tail -1)
+		rm -rf $UPD_WORK
+		show_error "The update couldn't be installed" "${e:-Unknown problem}. Nothing was changed"; return 1
+	fi
+	# step 3: from RAM. The system partition being rewritten is the one running.
+	status "$t" "Writing the system (step 3 of 3). Don't switch off" 90 ""
+	cp /usr/bin/gx-update $TMP/gx-update-ram && chmod 755 $TMP/gx-update-ram; sync
+	setsid $TMP/gx-update-ram apply $UPD_WORK > $TMP/upd-apply.out 2>&1 &
+	pid=$!
+	while kill -0 $pid 2>/dev/null; do                 # it restarts the console when done
+		set -- $(grep '^progress' $TMP/upd-apply.out | tail -1)
+		[ "$2" = write ] && status "$t" "Writing the system (step 3 of 3). Don't switch off" $((90 + $3 / 10)) ""
+		sleep 0.3
+	done
+	grep -v '^progress' $TMP/upd-apply.out >> $UPD_LOG
+	if grep -q '^done' $TMP/upd-apply.out; then          # written: it should have restarted already
+		status "$t" "Restarting..." 100 ""; sync; reboot; while :; do sleep 60; done
+	fi
+	if grep -q '^failed' $UPD_WORK/result 2>/dev/null; then
+		status_show "Writing the system failed" "Don't switch off: put the SD card in a PC and run the ArchGX installer" "" error
+		while :; do sleep 60; done                       # nothing safe left to run
+	fi
+	e=$(sed -n 's/^error //p' $TMP/upd-apply.out | tail -1)
+	rm -rf $UPD_WORK
+	show_error "The update couldn't be installed" "${e:-Unknown problem}. Nothing was changed"; return 1
+}
+
+# at start / back in the library: offer a new update file once
+update_offer() {
+	for f in "$UPD_DIR"/*.gxu; do
+		[ -f "$f" ] || continue
+		k="$(basename "$f") $(stat -c %s "$f")"
+		grep -qxF "$k" $UPD_SEEN 2>/dev/null && continue     # offered before (or bad)
+		echo "$k" >> $UPD_SEEN; sync
+		if ! out=$(/usr/bin/gx-update check "$f" 2>/dev/null); then
+			ulog "not installable: $(basename "$f"): $(echo "$out" | sed 's/^error //')"; continue
+		fi
+		set -- $out; v=$2
+		[ "$v" = "$(cur_version)" ] && continue
+		mb=$(( ($(stat -c %s "$f") + 524288) / 1048576 ))
+		if [ "$(ask "$v is ready to install" "Signed by ArchGX · ${mb} MB · from the SD card. Your games and saves aren't changed" "Install now" "Later")" = 1 ]; then
+			update_install "$v" "$f"
+		fi
+		return
+	done
+}
+
+# Settings > Updates
+update_menu() {
+	mkdir -p "$UPD_DIR"
+	list=$TMP/upd.list; update_list > $list
+	set --; i=0
+	while IFS='	' read -r v f; do
+		[ $i -lt 6 ] || break
+		if [ "$v" = "$(cur_version)" ]; then set -- "$@" "Reinstall $v"; else set -- "$@" "Install $v"; fi
+		i=$((i+1))
+	done < $list
+	if [ $i -eq 0 ]; then
+		show_error "No update files yet" "Copy an archgx-<version>.gxu file to \"updates\" on the SD card (WinSCP), or import it from a USB stick"
+		return
+	fi
+	c=$(ask "Updates" "Installed: $(cur_version). Files ready in the updates folder:" "$@" "Back")
+	[ -n "$c" ] && [ "$c" -le $i ] 2>/dev/null || return
+	line=$(sed -n "${c}p" $list)
+	update_install "${line%%	*}" "${line#*	}"
+}
+
+# USB stick import: update files on the stick go to updates/ as well
+usb_updates() {
+	for f in "$USB_MNT"/*.gxu "$USB_MNT"/ArchGX/*.gxu "$USB_MNT"/ArchGX/updates/*.gxu; do
+		[ -f "$f" ] || continue
+		mkdir -p "$UPD_DIR"
+		cp "$f" "$UPD_DIR/$(basename "$f").part" && mv "$UPD_DIR/$(basename "$f").part" "$UPD_DIR/$(basename "$f")" &&
+			log "usb: update file $(basename "$f") copied"
+	done
+	sync
+}
+
 # WiFi and SSH (GP2.4): off until switched on in Settings > Network
 /etc/gx-net.sh daemon > /dev/null 2>&1 &
 
@@ -1285,6 +1423,7 @@ while [ ! -f "$CART_FILE" ] && { [ $t -lt 8 ] || { [ $t -lt 20 ] && [ -n "$(read
 	sleep 1; t=$((t+1))
 done
 [ -f "$CART_FILE" ] && play_cart
+update_result
 for p in check_firmware tgdumper-loading menu bte_fw_update_andrew; do
 	pidof $p > /dev/null && log "WARNING: Hyperkin program $p is running"
 done
@@ -1297,6 +1436,7 @@ while :; do
 	if [ -n "$fi_now" ]; then export PCE_LAUNCHER_FLASH="$fi_now"; else unset PCE_LAUNCHER_FLASH; fi
 	if [ -n "$FLASH_TAB" ]; then export PCE_LAUNCHER_FLASHTAB=1; FLASH_TAB=""; else unset PCE_LAUNCHER_FLASHTAB; fi
 	rm -f $TMP/choice
+	update_offer
 	sort_root
 	verify_library
 	/usr/bin/pce-launcher "$GAMES" $TMP/choice >> $LOGD/launcher.log 2>&1
@@ -1308,6 +1448,7 @@ while :; do
 	0:__RIPCD__)      rip_cd; fails=0 ;;
 	0:__USB__:report:*) report_job "${choice#__USB__:report:}"; fails=0 ;;
 	0:__REPORT__)     report_job ""; fails=0 ;;
+	0:__UPDATES__)    update_menu; fails=0 ;;
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;

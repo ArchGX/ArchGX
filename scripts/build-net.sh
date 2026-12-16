@@ -13,11 +13,13 @@
 #   WPA_SRC  wpa_supplicant 2.10, Debian/Ubuntu source package wpa 2.10-21ubuntu0.4
 #            unpacked with dpkg-source -x (security fixes applied)
 #   DB_SRC   Dropbear 2022.83 (dropbear_2022.83.orig.tar.bz2), unpacked
+#   OSSH_SRC OpenSSH 9.6p1 (openssh_9.6p1.orig.tar.gz, sha256 910211c0...), unpacked:
+#            only its sftp-server is built (Dropbear runs it for SFTP clients)
 #
 # Nothing here replaces the kernel: the modules are built for the stock
 # 4.4.159 kernel (same vermagic, same config plus cfg80211) and loaded with insmod.
 # Result in <out-dir>/net: lib/modules (cfg80211.ko, 8821au.ko), wpa_supplicant,
-# wpa_cli, dropbearmulti.
+# wpa_cli, dropbearmulti, sftp-server.
 set -eu
 [ $# -ge 3 ] || { echo "usage: $0 <out-dir> <stock-rootfs-dir> <sysroot>" >&2; exit 1; }
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -89,4 +91,13 @@ mkdir -p "$OBJ/crypt"; ln -sf "$ROOTFS/lib/libcrypt.so.1" "$OBJ/crypt/libcrypt.s
 	cp "$TOP/dropbear/localoptions.h" localoptions.h
 	make -j"$(nproc)" PROGRAMS="dropbear dropbearkey scp" MULTI=1 > "$OBJ/dropbear.log" 2>&1)
 ${X}strip -o "$OUT/dropbearmulti" "$DB_SRC/dropbearmulti"
+echo "== OpenSSH sftp-server"
+grep -q 'SSH_VERSION.*"OpenSSH_9.6"' "$OSSH_SRC/version.h" || { echo "error: $OSSH_SRC is not OpenSSH 9.6" >&2; exit 1; }
+(cd "$OSSH_SRC" && make distclean > /dev/null 2>&1 || true
+	ac_cv_func_openpty=yes CC=$CC CFLAGS="$UCFLAGS" LDFLAGS="$ULDFLAGS" ./configure -q --host=arm-linux-gnueabihf \
+		--without-openssl --without-zlib --without-pam --without-selinux --without-kerberos5 --without-libedit \
+		--without-security-key-builtin --without-hardening --without-stackprotect --disable-lastlog --disable-utmp \
+		--disable-utmpx --disable-wtmp --disable-wtmpx --with-sandbox=no > "$OBJ/ossh-configure.log" 2>&1
+	make -j"$(nproc)" sftp-server > "$OBJ/sftp-server.log" 2>&1)
+${X}strip -o "$OUT/sftp-server" "$OSSH_SRC/sftp-server"
 echo "networking parts ready: $OUT"

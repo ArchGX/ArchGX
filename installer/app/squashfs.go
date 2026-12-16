@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sort"
 )
 
@@ -52,10 +53,68 @@ type Node struct {
 	Mode     uint16
 	UID, GID uint32
 	Mtime    uint32
-	Data     []byte  // file contents
+	Data     []byte // file contents (nil while still in the source image: see Content)
+	load     func() ([]byte, error)
+	lsize    uint64  // size of a file still in the source image
 	Target   string  // symlink target
 	Rdev     uint32  // device number (squashfs encoding)
 	Children []*Node // directories
+}
+
+// Content returns a file's contents. Files read from an image are decoded only
+// when needed and not kept, so a whole system tree fits in a console's memory.
+func (n *Node) Content() ([]byte, error) {
+	if n.Data != nil || n.load == nil {
+		return n.Data, nil
+	}
+	return n.load()
+}
+
+// SetContent replaces a file's contents.
+func (n *Node) SetContent(d []byte) {
+	if d == nil {
+		d = []byte{}
+	}
+	n.Data, n.load = d, nil
+}
+
+// FileSize is a file's size without reading it.
+func (n *Node) FileSize() uint64 {
+	if n.Data != nil || n.load == nil {
+		return uint64(len(n.Data))
+	}
+	return n.lsize
+}
+
+// WriteProgress, if set, is told how many bytes of file data WriteSquashfs
+// has written so far, out of the total.
+var WriteProgress func(done, total uint64)
+
+// FreeSource makes WriteSquashfs forget where unread files came from once
+// their data is written, so the source image can be freed (the console
+// updater, short of memory). The tree can't be written again afterwards.
+var FreeSource bool
+
+func dropLoads(n *Node) {
+	for _, k := range n.Children {
+		if k.Type == tFile {
+			k.load = nil
+		} else if k.Type == tDir {
+			dropLoads(k)
+		}
+	}
+}
+
+func treeBytes(n *Node) uint64 {
+	var t uint64
+	for _, k := range n.Children {
+		if k.Type == tFile {
+			t += k.FileSize()
+		} else if k.Type == tDir {
+			t += treeBytes(k)
+		}
+	}
+	return t
 }
 
 func (n *Node) child(name string) *Node {
@@ -79,7 +138,12 @@ type superblock struct {
 // ---------------------------------------------------------------- reader
 
 type reader struct {
-	img   []byte
+	img   []byte      // the whole image in memory, or
+	ra    io.ReaderAt // read from here on demand (img nil)
+	size  uint64
+	meta  map[uint64]metaEnt // metadata blocks already read (ra only)
+	fragN int                // last fragment block decoded, and its data
+	fragD []byte
 	sb    superblock
 	ids   []uint32
 	frags []fragEntry
@@ -100,19 +164,51 @@ func inflate(b []byte) ([]byte, error) {
 	return io.ReadAll(zr)
 }
 
+type metaEnt struct {
+	d    []byte
+	next uint64
+}
+
+// at returns n bytes of the image at off.
+func (r *reader) at(off, n uint64) ([]byte, error) {
+	if off+n > r.size || off+n < off {
+		return nil, errors.New("image data out of range")
+	}
+	if r.img != nil {
+		return r.img[off : off+n], nil
+	}
+	b := make([]byte, n)
+	if _, err := r.ra.ReadAt(b, int64(off)); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
 // metaBlock reads the metadata block at pos; returns data and the next block position.
 func (r *reader) metaBlock(pos uint64) ([]byte, uint64, error) {
-	if pos+2 > uint64(len(r.img)) {
+	if e, ok := r.meta[pos]; ok {
+		return e.d, e.next, nil
+	}
+	hb, err := r.at(pos, 2)
+	if err != nil {
 		return nil, 0, errors.New("metadata out of range")
 	}
-	h := binary.LittleEndian.Uint16(r.img[pos:])
+	h := binary.LittleEndian.Uint16(hb)
 	size := uint64(h & 0x7FFF)
-	raw := r.img[pos+2 : pos+2+size]
-	if h&0x8000 != 0 {
-		return raw, pos + 2 + size, nil
+	raw, err := r.at(pos+2, size)
+	if err != nil {
+		return nil, 0, err
 	}
-	d, err := inflate(raw)
-	return d, pos + 2 + size, err
+	d := raw
+	if h&0x8000 == 0 {
+		if d, err = inflate(raw); err != nil {
+			return nil, 0, err
+		}
+	}
+	if r.meta != nil {
+		r.meta[pos] = metaEnt{d, pos + 2 + size}
+	}
+	return d, pos + 2 + size, nil
 }
 
 // metaStream reads `n` bytes of metadata starting at block `blk` (absolute), offset `off`.
@@ -167,7 +263,11 @@ func (r *reader) lookupTable(start uint64, count int, entSize int) ([]byte, erro
 	nblocks := (total + metaSize - 1) / metaSize
 	var out []byte
 	for i := 0; i < nblocks; i++ {
-		p := binary.LittleEndian.Uint64(r.img[start+uint64(8*i):])
+		pb, err := r.at(start+uint64(8*i), 8)
+		if err != nil {
+			return nil, err
+		}
+		p := binary.LittleEndian.Uint64(pb)
 		d, _, err := r.metaBlock(p)
 		if err != nil {
 			return nil, err
@@ -182,8 +282,21 @@ func (r *reader) lookupTable(start uint64, count int, entSize int) ([]byte, erro
 
 // ReadSquashfs parses a SquashFS image into a tree.
 func ReadSquashfs(img []byte) (*Node, superblock, error) {
-	r := &reader{img: img}
-	if err := binary.Read(bytes.NewReader(img), binary.LittleEndian, &r.sb); err != nil {
+	return readSquashfs(&reader{img: img, size: uint64(len(img))})
+}
+
+// ReadSquashfsAt parses a SquashFS image read on demand from ra (size bytes):
+// file data stays there until it is needed.
+func ReadSquashfsAt(ra io.ReaderAt, size int64) (*Node, superblock, error) {
+	return readSquashfs(&reader{ra: ra, size: uint64(size), meta: map[uint64]metaEnt{}})
+}
+
+func readSquashfs(r *reader) (*Node, superblock, error) {
+	hdr, err := r.at(0, 96)
+	if err != nil {
+		return nil, r.sb, err
+	}
+	if err := binary.Read(bytes.NewReader(hdr), binary.LittleEndian, &r.sb); err != nil {
 		return nil, r.sb, err
 	}
 	sb := r.sb
@@ -210,12 +323,31 @@ func ReadSquashfs(img []byte) (*Node, superblock, error) {
 		}
 	}
 	root, err := r.readInode(sb.RootInode, "")
+	r.meta = nil // the tree is built: only file data is read from now on
 	return root, sb, err
+}
+
+// fragBlock decodes fragment block i (the last one is kept: files sharing a
+// fragment block are next to each other in the tree).
+func (r *reader) fragBlock(i int) ([]byte, error) {
+	if r.fragD != nil && r.fragN == i {
+		return r.fragD, nil
+	}
+	f := r.frags[i]
+	d, err := r.dataBlock(f.Start, f.Size)
+	if err != nil {
+		return nil, err
+	}
+	r.fragN, r.fragD = i, d
+	return d, nil
 }
 
 func (r *reader) dataBlock(pos uint64, size uint32) ([]byte, error) {
 	n := uint64(size &^ uncompBit)
-	raw := r.img[pos : pos+n]
+	raw, err := r.at(pos, n)
+	if err != nil {
+		return nil, err
+	}
 	if size&uncompBit != 0 {
 		return raw, nil
 	}
@@ -317,41 +449,50 @@ func (r *reader) readInode(ref uint64, name string) (*Node, error) {
 		if frag == noFragment && size%bs != 0 {
 			nblocks++
 		}
-		data := make([]byte, 0, size)
-		pos := start
-		for i := uint64(0); i < nblocks; i++ {
-			sz := c.u32()
-			if sz == 0 { // sparse block
-				want := bs
-				if size-uint64(len(data)) < bs {
-					want = size - uint64(len(data))
+		sizes := make([]uint32, nblocks)
+		for i := range sizes {
+			sizes[i] = c.u32()
+		}
+		if frag != noFragment && int(frag) >= len(r.frags) {
+			return nil, errors.New("bad fragment index")
+		}
+		fname := name
+		n.lsize = size
+		n.load = func() ([]byte, error) {
+			data := make([]byte, 0, size)
+			pos := start
+			for _, sz := range sizes {
+				if sz == 0 { // sparse block
+					want := bs
+					if size-uint64(len(data)) < bs {
+						want = size - uint64(len(data))
+					}
+					data = append(data, make([]byte, want)...)
+					continue
 				}
-				data = append(data, make([]byte, want)...)
-				continue
+				d, err := r.dataBlock(pos, sz)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %v", fname, err)
+				}
+				data = append(data, d...)
+				pos += uint64(sz &^ uncompBit)
 			}
-			d, err := r.dataBlock(pos, sz)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %v", name, err)
+			if frag != noFragment {
+				d, err := r.fragBlock(int(frag))
+				if err != nil {
+					return nil, err
+				}
+				tail := size - uint64(len(data))
+				if uint64(foff)+tail > uint64(len(d)) {
+					return nil, fmt.Errorf("%s: bad fragment", fname)
+				}
+				data = append(data, d[foff:uint64(foff)+tail]...)
 			}
-			data = append(data, d...)
-			pos += uint64(sz &^ uncompBit)
+			if uint64(len(data)) != size {
+				return nil, fmt.Errorf("%s: size mismatch", fname)
+			}
+			return data, nil
 		}
-		if frag != noFragment {
-			if int(frag) >= len(r.frags) {
-				return nil, errors.New("bad fragment index")
-			}
-			f := r.frags[frag]
-			d, err := r.dataBlock(f.Start, f.Size)
-			if err != nil {
-				return nil, err
-			}
-			tail := size - uint64(len(data))
-			data = append(data, d[foff:uint64(foff)+tail]...)
-		}
-		if uint64(len(data)) != size {
-			return nil, fmt.Errorf("%s: size mismatch", name)
-		}
-		n.Data = data
 	case tSymlink, tLSymlink:
 		n.Type = tSymlink
 		c.u32() // nlink
@@ -440,7 +581,7 @@ func (m *metaWriter) finish() []byte {
 
 type writer struct {
 	bs      uint32
-	data    bytes.Buffer // everything after the superblock up to the tables
+	data    chunkBuf // everything after the superblock up to the tables
 	frags   []fragEntry
 	fragBuf bytes.Buffer
 	ids     []uint32
@@ -451,7 +592,40 @@ type writer struct {
 	count   uint32
 }
 
+// chunkBuf grows in 1 MiB pieces (no copy-on-grow), so building a system
+// image needs about its own size in memory, not twice that.
+type chunkBuf struct {
+	chunks [][]byte
+	n      int
+}
+
+func (c *chunkBuf) Len() int { return c.n }
+
+func (c *chunkBuf) Write(b []byte) {
+	const size = 1 << 20
+	for len(b) > 0 {
+		if len(c.chunks) == 0 || len(c.chunks[len(c.chunks)-1]) == size {
+			c.chunks = append(c.chunks, make([]byte, 0, size))
+		}
+		last := &c.chunks[len(c.chunks)-1]
+		k := min(size-len(*last), len(b))
+		*last = append(*last, b[:k]...)
+		b = b[k:]
+		c.n += k
+	}
+}
+
+// moveTo appends the contents to dst and frees each piece once copied.
+func (c *chunkBuf) moveTo(dst *bytes.Buffer) {
+	for i := range c.chunks {
+		dst.Write(c.chunks[i])
+		c.chunks[i] = nil
+	}
+	c.chunks, c.n = nil, 0
+}
+
 type fileLoc struct {
+	size  uint64
 	start uint64
 	sizes []uint32
 	frag  uint32
@@ -606,16 +780,16 @@ func (w *writer) writeNode(n *Node, locs map[*Node]fileLoc, parentIno uint32) (u
 		ino := w.nextIno()
 		loc := locs[n]
 		blk, off := w.inodes.pos()
-		if loc.start < 1<<32 && len(n.Data) < 1<<32 {
+		if loc.start < 1<<32 && loc.size < 1<<32 {
 			header(tFile, ino)
 			le32(&hdr, uint32(loc.start))
 			le32(&hdr, loc.frag)
 			le32(&hdr, loc.foff)
-			le32(&hdr, uint32(len(n.Data)))
+			le32(&hdr, uint32(loc.size))
 		} else {
 			header(tLFile, ino)
 			le64(&hdr, loc.start)
-			le64(&hdr, uint64(len(n.Data)))
+			le64(&hdr, loc.size)
 			le64(&hdr, 0)
 			le32(&hdr, 1)
 			le32(&hdr, loc.frag)
@@ -687,24 +861,40 @@ func (w *writer) table(entries []byte) (metaBlocks []byte, lookup []byte, startO
 }
 
 // WriteSquashfs packs a tree into a SquashFS 4.0 gzip image (block size bs).
-func WriteSquashfs(root *Node, bs uint32, mtime uint32) []byte {
+func WriteSquashfs(root *Node, bs uint32, mtime uint32) ([]byte, error) {
 	w := &writer{bs: bs, idIdx: map[uint32]uint16{}}
 	// 1. file data, in tree order
 	locs := map[*Node]fileLoc{}
 	seen := map[[32]byte]fileLoc{} // identical files share their data
+	var werr error
+	var pdone, ptotal uint64
+	if WriteProgress != nil {
+		ptotal = treeBytes(root)
+	}
 	var walk func(n *Node)
 	walk = func(n *Node) {
 		kids := append([]*Node(nil), n.Children...)
 		sort.Slice(kids, func(i, j int) bool { return kids[i].Name < kids[j].Name })
 		for _, k := range kids {
-			if k.Type == tFile {
-				sum := sha256.Sum256(k.Data)
-				if l, ok := seen[sum]; ok && len(k.Data) > 0 {
+			if k.Type == tFile && werr == nil {
+				d, err := k.Content()
+				if err != nil {
+					werr = err
+					return
+				}
+				if WriteProgress != nil {
+					pdone += uint64(len(d))
+					WriteProgress(pdone, ptotal)
+				}
+				sum := sha256.Sum256(d)
+				if l, ok := seen[sum]; ok && len(d) > 0 {
 					locs[k] = l
 					continue
 				}
-				locs[k] = w.writeData(k.Data)
-				seen[sum] = locs[k]
+				l := w.writeData(d)
+				l.size = uint64(len(d))
+				locs[k] = l
+				seen[sum] = l
 			}
 		}
 		for _, k := range kids {
@@ -714,6 +904,14 @@ func WriteSquashfs(root *Node, bs uint32, mtime uint32) []byte {
 		}
 	}
 	walk(root)
+	if werr != nil {
+		return nil, werr
+	}
+	if FreeSource {
+		dropLoads(root)
+		seen = nil
+		runtime.GC()
+	}
 	w.flushFrag()
 	total := countNodes(root)
 
@@ -724,8 +922,9 @@ func WriteSquashfs(root *Node, bs uint32, mtime uint32) []byte {
 
 	// 3. assemble
 	var img bytes.Buffer
+	img.Grow(96 + w.data.Len() + len(inodeTable) + len(dirTable) + 64*len(w.frags) + 256<<10)
 	img.Write(make([]byte, 96))
-	img.Write(w.data.Bytes())
+	w.data.moveTo(&img)
 	sb := superblock{Magic: sqMagic, InodeCount: total, ModTime: mtime, BlockSize: bs,
 		FragCount: uint32(len(w.frags)), Compression: 1, Flags: flagNoXattr,
 		VMajor: 4, VMinor: 0, XattrTable: noTable, ExportTable: noTable}
@@ -776,5 +975,5 @@ func WriteSquashfs(root *Node, bs uint32, mtime uint32) []byte {
 	var sbb bytes.Buffer
 	binary.Write(&sbb, binary.LittleEndian, sb)
 	copy(out, sbb.Bytes())
-	return out
+	return out, nil
 }

@@ -30,6 +30,14 @@ var disableList = []string{
 	"usr/bin/bte_fw_update_andrew", "usr/bin/check_firmware", "usr/bin/menu", "usr/bin/tgdumper-loading",
 }
 
+// Stock files ArchGX never uses, left out to make room in the 48 MB system
+// partition. The Chinese fonts (14.6 MB compressed) were only for Hyperkin's
+// own menu; nothing on the system refers to them. Uninstalling restores the
+// stock partition from the backup, so they come back with it.
+var dropList = []string{
+	"etc/NotoSansSC-Light.otf", "etc/NotoSansSC-Medium.otf",
+}
+
 func lookup(root *Node, p string) *Node {
 	n := root
 	for _, part := range strings.Split(strings.Trim(p, "/"), "/") {
@@ -127,11 +135,15 @@ func editFile(root *Node, p string, edit func(string) string, check func(string)
 	if n == nil || n.Type != tFile {
 		return fmt.Errorf("/%s not found on the card", p)
 	}
-	s := edit(string(n.Data))
+	d, err := n.Content()
+	if err != nil {
+		return err
+	}
+	s := edit(string(d))
 	if !check(s) {
 		return fmt.Errorf("could not edit /%s", p)
 	}
-	n.Data = []byte(s)
+	n.SetContent([]byte(s))
 	return nil
 }
 
@@ -186,7 +198,11 @@ func convert(root *Node, payload []byte) (string, error) {
 	// files the previous ArchGX shipped and this one doesn't (never a stock
 	// file: retroarch replaced Hyperkin's and is always in the payload)
 	if old := lookup(root, manifestPath); old != nil && old.Type == tFile {
-		for _, f := range strings.Split(string(old.Data), "\n") {
+		od, err := old.Content()
+		if err != nil {
+			return "", err
+		}
+		for _, f := range strings.Split(string(od), "\n") {
 			f = strings.TrimSpace(f)
 			if f != "" && !files[f] && f != "usr/bin/retroarch" {
 				removeFile(root, f)
@@ -230,6 +246,9 @@ func convert(root *Node, payload []byte) (string, error) {
 		return en.ReplaceAllString(s, "ENABLED=0  # ArchGX mounts the HuCard reader itself")
 	}, func(s string) bool { return regexp.MustCompile(`(?m)^ENABLED=0`).MatchString(s) }); err != nil {
 		return "", err
+	}
+	for _, p := range dropList {
+		removeFile(root, p)
 	}
 	for _, p := range disableList {
 		if n := lookup(root, p); n != nil {

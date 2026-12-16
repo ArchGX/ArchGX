@@ -74,7 +74,7 @@ static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "Su
 static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int tab_shown(int t) { return t != T_FLASH || flash_on(); }
 static int no_games_tab(int t) { return t == T_FLASH || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta7"
+#define ARCHGX_VERSION "GP2.4-beta8"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -485,6 +485,7 @@ static void scan_library(void)
         npin = 0;
         special("__PADTEST__", "Controller test");
         special("__NETWORK__", "Network (WiFi / SSH)");
+        special("__UPDATES__", "Updates");
         special("__ABOUT__", "About");
         special("__REPORT__", "Save bug report");
         special("__RETROARCH__", "RetroArch (advanced)");
@@ -3631,6 +3632,7 @@ int main(int argc, char **argv)
                                    : !strcmp(games[sel].path, "__PADTEST__") ? "I / RUN  Check that every button works"
                                    : !strcmp(games[sel].path, "__NETWORK__") ? "I / RUN  WiFi (USB adapter) and remote access over SSH"
                                    : !strcmp(games[sel].path, "__ABOUT__") ? "I / RUN  Version and card space"
+                                   : !strcmp(games[sel].path, "__UPDATES__") ? "I / RUN  Install an ArchGX update file (.gxu) from the SD card"
                                    : !strncmp(games[sel].path, "__FLASH__:write", 15) ? "I / RUN  Choose a game; everything on the cart is replaced"
                                    : !strncmp(games[sel].path, "__FLASH__:erase", 15) ? "I / RUN  Empty the cart (asks first)"
                                    : !strncmp(games[sel].path, "__FLASH__:play", 14) ? "I / RUN  Play the game on the cart"

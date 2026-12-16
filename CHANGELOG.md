@@ -1,5 +1,13 @@
 # Changelog
 
+## GP2.4-beta8: updates without removing the SD card, SFTP, more space
+
+- **Install updates from a file.** Copy a signed `archgx-<version>.gxu` into `updates` on the SD card (WinSCP/SCP), or import it from a USB stick with the USB menu. The console offers it ("… is ready to install"), or use Settings > Updates. It checks the signature, builds the new system on the SD card, writes it to the system partition and restarts. Games and saves aren't touched. Steps are logged to `logs/update.log`, which bug reports include.
+- Only files signed with the ArchGX key are accepted (Ed25519; public key in `keys/archgx-signing.pub`). `tools/archgx-sign` makes the key and signs release archives.
+- **SFTP** for WinSCP and FileZilla (OpenSSH 9.6p1 `sftp-server`).
+- **More space:** Hyperkin's unused Chinese fonts (14.6 MB) are left out of the system. 33.5 of 50.3 MB is used, against 47.0 MB before.
+- Installer: the system image is built with files read on demand (much less memory; same output).
+
 ## GP2.4-beta7: SSH login fix
 
 - SSH and WinSCP logins work: root's shell (/bin/sh) is now in /etc/shells. The stock list has only /bin/bash, so Dropbear refused root whatever the password.

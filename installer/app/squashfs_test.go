@@ -15,14 +15,20 @@ func TestConvert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := WriteSquashfs(root, sb.BlockSize, sb.ModTime)
+	rt, err := WriteSquashfs(root, sb.BlockSize, sb.ModTime)
+	if err != nil {
+		t.Fatal(err)
+	}
 	os.WriteFile(os.Getenv("OUT")+".roundtrip", rt, 0644)
 	payload, _ := os.ReadFile(os.Getenv("PAYLOAD"))
 	v, err := convert(root, payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := WriteSquashfs(root, sb.BlockSize, sb.ModTime)
+	out, err := WriteSquashfs(root, sb.BlockSize, sb.ModTime)
+	if err != nil {
+		t.Fatal(err)
+	}
 	os.WriteFile(os.Getenv("OUT"), out, 0644)
 	t.Logf("%s: %d bytes", v, len(out))
 }

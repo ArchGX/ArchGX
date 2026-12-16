@@ -10,6 +10,8 @@
 //	archgx-installer --image F.img   work on a card image file instead
 //	archgx-installer --restore       put the stock system back (from the backup)
 //	archgx-installer --yes           do not ask
+//go:build !gxupdate
+
 package main
 
 import (
@@ -150,7 +152,8 @@ func main() {
 	} else if root, _, err := ReadSquashfs(cur); err == nil {
 		if n := lookup(root, "etc/archgx-release"); n != nil {
 			state = "archgx"
-			curVersion = strings.TrimSpace(string(n.Data))
+			d, _ := n.Content()
+			curVersion = strings.TrimSpace(string(d))
 		}
 	}
 	switch state {
@@ -216,7 +219,10 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		newSys = WriteSquashfs(root, sb.BlockSize, uint32(time.Now().Unix()))
+		newSys, err = WriteSquashfs(root, sb.BlockSize, uint32(time.Now().Unix()))
+		if err != nil {
+			fail(fmt.Errorf("building the new system: %v", err))
+		}
 		if int64(len(newSys)) > partBytes {
 			fail(fmt.Errorf("the new system (%d bytes) does not fit the partition (%d bytes)", len(newSys), partBytes))
 		}
