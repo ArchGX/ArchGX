@@ -67,10 +67,14 @@ static int bulk_ok(void)
     }
     return (bulk_if & 0x100) != 0;
 }
+/* PRO read strobe: bench 2026-12-16 (fw 1.4.1) gave the same speed and CRC ok from 600 down to 100 ns,
+ * so 300 ns (3x the shortest that passed). Firmware 1.4.0 ignores the extra bytes. */
+#define PRO_STROBE_NS 300
 static int stream_open(int src, uint32_t n)
 {
-    uint8_t a[5] = { src, n, n >> 8, n >> 16, n >> 24 };
-    return cout(C_STREAM, a, 5, 0) == 5 ? 0 : -1;
+    uint8_t a[7] = { src, n, n >> 8, n >> 16, n >> 24, PRO_STROBE_NS & 0xFF, PRO_STROBE_NS >> 8 };
+    int len = src == 1 ? 7 : 5;
+    return cout(C_STREAM, a, len, 0) == len ? 0 : -1;
 }
 static void stream_abort(void)
 {
