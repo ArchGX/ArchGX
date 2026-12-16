@@ -74,7 +74,7 @@ static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "Su
 static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int tab_shown(int t) { return t != T_FLASH || flash_on(); }
 static int no_games_tab(int t) { return t == T_FLASH || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta6"
+#define ARCHGX_VERSION "GP2.4-beta7"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -2889,10 +2889,10 @@ static void run_network(SDL_Texture *bg, const char *shot)
                 int y = y0 + rows * row_h + H / 30;
                 if (wifi && ip[0]) { snprintf(info, sizeof info, "Connected  -  address %s", ip); text(f_item, info, white, W / 2, y, 1); y += row_h; }
                 else if (wifi && !strcmp(st, "COMPLETED")) { text(f_item, "Getting an address...", dim, W / 2, y, 1); y += row_h; }
-                if (ssh) {
-                    snprintf(info, sizeof info, "ssh root@%s      password: %s", ip[0] ? ip : "<address>", net_get("sshpass"));
+                if (ssh) {                              /* what to type into an SSH / WinSCP login */
+                    snprintf(info, sizeof info, "Address: %s      User: root      Password: %s", ip[0] ? ip : "(connect first)", net_get("sshpass"));
                     text(f_item, info, accent, W / 2, y, 1); y += row_h;
-                    text(f_hint, "Also works with scp and WinSCP (SCP mode). Turn it off when you don't need it.", dim, W / 2, y, 1);
+                    text(f_hint, "For SSH, scp or WinSCP (SCP). Turn it off when you don't need it.", dim, W / 2, y, 1);
                 }
             }
             if (!atoi(net_get("busy"))) busy_since = 0;

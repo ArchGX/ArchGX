@@ -1,5 +1,10 @@
 # Changelog
 
+## GP2.4-beta7: SSH login fix
+
+- SSH and WinSCP logins work: root's shell (/bin/sh) is now in /etc/shells. The stock list has only /bin/bash, so Dropbear refused root whatever the password.
+- The Network screen shows the login as Address / User: root / Password.
+
 ## GP2.4-beta6: WiFi start-up fix, more flash chips
 
 - WiFi no longer sticks on "Working...": wpa_supplicant starts in the background and the Network screen waits 20 s at most. A slow WiFi adapter shows "Adapter starting..." and finishes on its own.

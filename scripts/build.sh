@@ -109,6 +109,7 @@ for f in gx-retroarch.cfg gx-retroarch-advanced.cfg gx-resume.cfg; do install -m
 install -m 644 "$TOP/system/share/gamedb.csv" "$TOP/system/share/cddb.csv" "$TOP/assets/system/background.png" "$TOP/assets/system/logo.png" \
 	"$TOP/assets/system/emblem.png" "$PAY/usr/share/archgx/"
 for f in gx-net.sh gx-udhcpc.sh; do install -m 755 "$TOP/system/etc/$f" "$PAY/etc/$f"; done
+install -m 644 "$TOP/system/etc/shells" "$PAY/etc/shells"   # root's /bin/sh: Dropbear refuses shells not listed (stock lists only /bin/bash)
 echo "ArchGX $(cat "$TOP/VERSION")" > "$PAY/etc/archgx-release"
 
 # Networking (GP2.4): parts built by scripts/build-net.sh into $NET_OUT
