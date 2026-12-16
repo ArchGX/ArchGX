@@ -10,6 +10,7 @@
  *   gx-cart verify <rom>         compare a flash cart with a ROM file
  *   gx-cart erase                erase the whole flash chip, then refresh
  *   gx-cart refresh              make the reader re-read the cart
+ *   gx-cart ted ...              Turbo EverDrive (GX Reader firmware 1.3+): see ted.inc
  *
  * Progress lines on stdout for the UI: "progress <stage> <percent>"
  * (stage = erase, write, verify, read). Exit 0 ok, 1 error, 2 no GX board,
@@ -126,6 +127,8 @@ static size_t cart_image(const uint8_t *rom, size_t n, uint8_t *img, size_t chip
     return len;
 }
 
+#include "ted.inc"
+
 static int flash_id(uint8_t *mfr, uint8_t *dev, uint32_t *size, int *wiring)
 {
     uint8_t b[8];
@@ -143,9 +146,10 @@ int main(int argc, char **argv)
 
     crc_init();
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (!*cmd) { fprintf(stderr, "usage: gx-cart info|id|dump <out>|write <rom>|verify <rom>|erase|refresh\n"); return 1; }
+    if (!*cmd) { fprintf(stderr, "usage: gx-cart info|id|dump <out>|write <rom>|verify <rom>|erase|refresh|ted ...\n"); return 1; }
     if (open_board()) { fprintf(stderr, "gx-cart: no GX Reader board (stock reader or not connected)\n"); return 2; }
     cin(C_INFO, info, 32);
+    proto = info[4];
 
     if (!strcmp(cmd, "info")) {
         printf("board %c mode %s fw %.16s cart %d size %u mapper %s\n", info[5], info[6] ? "standalone" : "console",
@@ -154,6 +158,7 @@ int main(int argc, char **argv)
     }
     if (!strcmp(cmd, "refresh")) return cout(C_REFRESH, NULL, 0, 0) == 0 ? 0 : 1;
     if (!info[7]) { fprintf(stderr, "gx-cart: no cart in the slot\n"); return 3; }
+    if (!strcmp(cmd, "ted")) return ted_main(argc, argv);
 
     if (!strcmp(cmd, "dump") && argc == 3) {
         uint32_t n = le32(info + 8), done = 0;
