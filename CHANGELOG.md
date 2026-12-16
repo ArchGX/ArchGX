@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta9: EverDrive tab (Works with Turbo EverDrive)
+
+- With the GX Reader board (reader firmware 1.3.1) and a Turbo EverDrive (PRO or v2) in the slot, an **EverDrive** tab shows the cart's SD card folders. Pick a game to play it, or copy it (or a whole folder) to the ArchGX library. CD games from the PRO (.cue with its tracks, .ccd, .chd) are copied to `CD Games`. Progress with time left; II cancels.
+- An EverDrive is never sent flash commands; the Flash cart tab is hidden while one is in. With the stock reader nothing changes.
+- `gx-cart ted` (detect, ls, get, getset, speed).
+
 ## GP2.4-beta8: updates without removing the SD card, SFTP, more space
 
 - **Install updates from a file.** Copy a signed `archgx-<version>.gxu` into `updates` on the SD card (WinSCP/SCP), or import it from a USB stick with the USB menu. The console offers it ("… is ready to install"), or use Settings > Updates. It checks the signature, builds the new system on the SD card, writes it to the system partition and restarts. Games and saves aren't touched. Steps are logged to `logs/update.log`, which bug reports include.

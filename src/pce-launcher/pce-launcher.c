@@ -66,15 +66,19 @@ typedef struct { char *path; char *label; SDL_Texture *tex; int tw, th; int rece
 
 /* Library tabs (Left/Right). Each system tab is also a folder in games/;
  * games outside them go to the tab of their kind. Recent: the 5 last played. */
-enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_FLASH, T_SET, T_N };   /* T_FLASH, T_SET: no games */
-static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Flash cart", "Settings" };
+enum { T_RECENT, T_PCE, T_TG, T_SGX, T_CD, T_FLASH, T_ED, T_SET, T_N };   /* T_FLASH, T_ED, T_SET: not library games */
+static const char *tab_name[T_N] = { "Recent", "PC Engine", "TurboGrafx-16", "SuperGrafx", "CD Games", "Flash cart", "EverDrive", "Settings" };
 /* Flash cart tab: only with the GX Reader upgrade board. gx-start sets
  * PCE_LAUNCHER_FLASH="state|chip|size|cart type|title" (state: none, notflash, unknown,
  * blank, game); unset with the console's own reader, so the tab never shows. */
 static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
-static int tab_shown(int t) { return t != T_FLASH || flash_on(); }
-static int no_games_tab(int t) { return t == T_FLASH || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta8"
+/* EverDrive tab: only with the GX Reader board (firmware 1.3+) and a Turbo
+ * EverDrive in the slot. gx-start sets PCE_LAUNCHER_ED=pro|v2; the tab shows
+ * the cart's SD card folders, read with "gx-cart ted ls". */
+static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
+static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
+static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
+#define ARCHGX_VERSION "GP2.4-beta9"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -447,6 +451,97 @@ static void special(const char *path, const char *label)
     ngames++;
 }
 
+
+/* ------------------------------------------------------------- EverDrive tab */
+static char ed_dir[512];            /* folder on the EverDrive being shown ("" = its root) */
+static int ed_err;                  /* the last listing failed */
+#define ED_MAX 2000
+static struct { char name[256]; int dir; unsigned size; } *ed_ent;
+static int ed_n = -1;               /* cached listing of ed_cached (-1: none) */
+static char ed_cached[512];
+static void ed_busy(void);
+static const char *ed_gxcart(void) { return getenv("PCE_LAUNCHER_GXCART") ? getenv("PCE_LAUNCHER_GXCART") : "/usr/bin/gx-cart"; }
+static int ed_game_ext(const char *n)
+{
+    const char *e = strrchr(n, '.');
+    return e && (!strcasecmp(e, ".pce") || !strcasecmp(e, ".sgx") || !strcasecmp(e, ".cue") || !strcasecmp(e, ".ccd") || !strcasecmp(e, ".chd"));
+}
+static int ed_is_cd(const char *n)
+{
+    const char *e = strrchr(n, '.');
+    return e && (!strcasecmp(e, ".cue") || !strcasecmp(e, ".ccd") || !strcasecmp(e, ".chd"));
+}
+static int ed_read(void)            /* list ed_dir into the cache; 0 ok */
+{
+    char cmd[1400], *q, line[600];
+    const char *p;
+    FILE *f;
+    if (ed_n >= 0 && !strcmp(ed_cached, ed_dir)) return ed_err;
+    if (!ed_ent) ed_ent = calloc(ED_MAX, sizeof *ed_ent);
+    ed_busy();
+    q = cmd + snprintf(cmd, sizeof cmd, "%s ted ls '", ed_gxcart());
+    for (p = ed_dir; *p && q < cmd + sizeof cmd - 8; p++) {       /* single-quoted for the shell */
+        if (*p == '\'') { memcpy(q, "'\\''", 4); q += 4; } else *q++ = *p;
+    }
+    strcpy(q, "' 2>/dev/null");
+    ed_n = 0; ed_err = 1;
+    snprintf(ed_cached, sizeof ed_cached, "%s", ed_dir);
+    if (!(f = popen(cmd, "r"))) return 1;
+    while (fgets(line, sizeof line, f) && ed_n < ED_MAX) {
+        line[strcspn(line, "\n")] = 0;
+        if (!strncmp(line, "d ", 2)) { snprintf(ed_ent[ed_n].name, 256, "%s", line + 2); ed_ent[ed_n].dir = 1; ed_ent[ed_n].size = 0; ed_n++; }
+        else if (!strncmp(line, "f ", 2) && (q = strchr(line + 2, ' ')) && ed_game_ext(q + 1)) {
+            snprintf(ed_ent[ed_n].name, 256, "%s", q + 1); ed_ent[ed_n].dir = 0; ed_ent[ed_n].size = strtoul(line + 2, NULL, 10); ed_n++;
+        }
+    }
+    ed_err = pclose(f) != 0;
+    SDL_Log("everdrive: /%s: %d entries%s", ed_dir, ed_n, ed_err ? " (read failed)" : "");
+    return ed_err;
+}
+static int ed_in_library(const char *name)   /* already copied (same name) into the library? */
+{
+    char p[1400], base[256];
+    int t;
+    struct stat st;
+    if (ed_is_cd(name)) {
+        snprintf(base, sizeof base, "%s", name); *strrchr(base, '.') = 0;
+        snprintf(p, sizeof p, "%s/CD Games/%s/%s", lib_dir, base, name);
+        return stat(p, &st) == 0;
+    }
+    for (t = T_PCE; t <= T_SGX; t++) {
+        DIR *d; struct dirent *e;
+        snprintf(p, sizeof p, "%s/%s/%s", lib_dir, tab_name[t], name);
+        if (stat(p, &st) == 0) return 1;
+        snprintf(p, sizeof p, "%s/%s", lib_dir, tab_name[t]);
+        if (!(d = opendir(p))) continue;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s/%s/%s", lib_dir, tab_name[t], e->d_name, name);
+            if (stat(p, &st) == 0) { closedir(d); return 1; }
+        }
+        closedir(d);
+    }
+    return 0;
+}
+static void ed_build(void)          /* the tab's entries: folders, then games */
+{
+    int i;
+    char path[800], lab[256], *dot;
+    if (ed_read() && !ed_n) {
+        special("__ED__:retry", "Read the EverDrive again");
+        return;
+    }
+    for (i = 0; i < ed_n && ngames < MAX_GAMES - 8; i++) {
+        snprintf(path, sizeof path, "__ED__:%s:%s%s%s", ed_ent[i].dir ? "dir" : "play", ed_dir, *ed_dir ? "/" : "", ed_ent[i].name);
+        snprintf(lab, sizeof lab, "%s", ed_ent[i].name);
+        if (!ed_ent[i].dir && (dot = strrchr(lab, '.')) && dot != lab) *dot = 0;
+        special(path, lab);
+        games[ngames - 1].kind = ed_ent[i].dir ? K_DIR : ed_is_cd(ed_ent[i].name) ? K_CD : K_HUCARD;
+        games[ngames - 1].check = !ed_ent[i].dir && ed_in_library(ed_ent[i].name) ? C_OK : C_NONE;
+    }
+}
+static const char *ed_file(int i) { const char *p = games[i].path + 7; return strchr(p, ':') + 1; }   /* "__ED__:play:" path */
+
 static char usb_dev[32];    /* a USB stick's partition (sdb1...), "" if none */
 
 static void scan_library(void)
@@ -502,6 +597,13 @@ static void scan_library(void)
             special("__FLASH__:erase", "Erase the cart");
         }
         npin = ngames;
+        return;
+    }
+    if (cur_tab == T_ED) {                          /* EverDrive: its SD card's folder */
+        npin = 0;
+        ed_build();
+        if (!strncmp(games[0].path, "__ED__:retry", 12) && ngames == 1) npin = 1;
+        nreal = ngames - npin;
         return;
     }
     np = (usb_dev[0] != 0) + (cd_present != 0) + (getenv("PCE_LAUNCHER_CART") != NULL);
@@ -1237,6 +1339,15 @@ static int draw_img(SDL_Texture *t, int x, int y, int h, int align)   /* returns
     return r.w;
 }
 
+static void panel(int w, int h, int *px, int *py);
+static void ed_busy(void)          /* reading the EverDrive can take a few seconds */
+{
+    int px, py;
+    if (!ren || !f_item) return;
+    panel(W * 44 / 100, H / 7, &px, &py);
+    text(f_item, "Reading the EverDrive...", (SDL_Color){ 255, 255, 255, 255 }, W / 2, py + (H / 7 - TTF_FontHeight(f_item)) / 2, 1);
+    SDL_RenderPresent(ren);
+}
 static void panel(int w, int h, int *px, int *py)
 {
     *px = (W - w) / 2; *py = (H - h) / 2;
@@ -1377,7 +1488,7 @@ static const char *kb_special[] = { "abc", "Space", "Del", "Clear", "Done", "Can
 
 /* ---------------------------------------------------------------- main */
 
-enum { M_LIST, M_OPTIONS, M_DELETE, M_KEYBOARD, M_MESSAGE, M_PLAY, M_ABOUT, M_ASK, M_DEBUG, M_USB, M_MOVE };
+enum { M_LIST, M_OPTIONS, M_DELETE, M_KEYBOARD, M_MESSAGE, M_PLAY, M_ABOUT, M_ASK, M_DEBUG, M_USB, M_MOVE, M_EDOPT };
 enum { KB_FOR_GAME, KB_FOR_FOLDER, KB_FOR_NEWFOLDER };   /* what the keyboard is naming */
 static const char *opnames[7];
 
@@ -3146,6 +3257,10 @@ int main(int argc, char **argv)
     usb_check();
     if (getenv("PCE_LAUNCHER_ASK")) cur_tab = tab_for_path(getenv("PCE_LAUNCHER_ASK"));
     if (getenv("PCE_LAUNCHER_FLASHTAB") && flash_on()) cur_tab = T_FLASH;
+    else if (getenv("PCE_LAUNCHER_EDTAB") && ed_on()) {
+        cur_tab = T_ED;
+        snprintf(ed_dir, sizeof ed_dir, "%s", getenv("PCE_LAUNCHER_EDDIR") ? getenv("PCE_LAUNCHER_EDDIR") : "");
+    }
     else load_pos();                                /* back where you left off */
     scan_library();
     if (cur_folder[0] && !nreal) { cur_folder[0] = 0; scan_library(); }   /* the folder has gone */
@@ -3247,7 +3362,28 @@ int main(int argc, char **argv)
                 continue;
             }
 
-            if (mode == M_LIST) {
+            if (mode == M_LIST && cur_tab == T_ED && a != A_LEFT && a != A_RIGHT && a != A_UP && a != A_DOWN) {
+                const char *gp = ngames ? games[sel].path : "";
+                if ((a == A_OK || a == A_RUN) && !strcmp(gp, "__ED__:retry")) {
+                    ed_n = -1; scan_library(); sel = 0; top = 0;
+                } else if ((a == A_OK || a == A_RUN) && !strncmp(gp, "__ED__:dir:", 11)) {   /* open a folder */
+                    snprintf(ed_dir, sizeof ed_dir, "%s", gp + 11);
+                    scan_library(); sel = 0; top = 0;
+                } else if (a == A_BACK && ed_dir[0]) {                         /* up one folder */
+                    char was[600], *sl;
+                    snprintf(was, sizeof was, "__ED__:dir:%s", ed_dir);
+                    if ((sl = strrchr(ed_dir, '/'))) *sl = 0; else ed_dir[0] = 0;
+                    scan_library(); sel = 0; top = 0;
+                    for (i = 0; i < ngames; i++) if (!strcmp(games[i].path, was)) { sel = i; break; }
+                } else if ((a == A_OK || a == A_RUN) && !strncmp(gp, "__ED__:play:", 12)) {  /* copy, then play */
+                    FILE *f = fopen(argv[2], "w");
+                    if (f) { fprintf(f, "%s\n", gp); fclose(f); }
+                    SDL_Log("exit: everdrive play %s", ed_file(sel));
+                    _exit(0);
+                } else if (a == A_SELECT && ngames && strncmp(gp, "__ED__:retry", 12)) {
+                    mode = M_EDOPT; opt = 0;
+                }
+            } else if (mode == M_LIST) {
                 if (!ngames && a != A_LEFT && a != A_RIGHT) ;    /* an empty tab */
                 else if (a == A_UP || a == A_DOWN) {
                     sel += a == A_UP ? -1 : 1;
@@ -3294,6 +3430,24 @@ int main(int argc, char **argv)
                     _exit(0);   /* skip SDL/Mali teardown */
                 } else if (a == A_SELECT && REAL(sel)) {
                     mode = M_OPTIONS; opt = 0;
+                }
+            } else if (mode == M_EDOPT) {
+                int isdir = games[sel].kind == K_DIR, nit = isdir ? 2 : 4;
+                if (a == A_UP && opt > 0) opt--;
+                else if (a == A_DOWN && opt < nit - 1) opt++;
+                else if (a == A_BACK || a == A_SELECT || ((a == A_OK || a == A_RUN) && opt == nit - 1)) mode = M_LIST;
+                else if (a == A_OK || a == A_RUN) {
+                    FILE *f = fopen(argv[2], "w");
+                    const char *p = ed_file(sel);
+                    if (f) {
+                        if (isdir) fprintf(f, "__ED__:copydir:%s\n", p);
+                        else if (opt == 0) fprintf(f, "__ED__:play:%s\n", p);
+                        else if (opt == 1) fprintf(f, "__ED__:copy:%s\n", p);
+                        else fprintf(f, "__ED__:copydir:%s\n", ed_dir);
+                        fclose(f);
+                    }
+                    SDL_Log("exit: everdrive option %d on %s", opt, p);
+                    _exit(0);
                 }
             } else if (mode == M_MOVE) {
                 if (a == A_UP && opt > 0) opt--;
@@ -3554,6 +3708,13 @@ int main(int argc, char **argv)
                 snprintf(cnt, sizeof cnt, "%.63s", c2);
             }
             if (!no_games_tab(cur_tab)) text(f_hint, cnt, dim, list_x + list_w, H * 5 / 100, 2);
+            else if (cur_tab == T_ED) {
+                char c2[700];
+                snprintf(c2, sizeof c2, "%s  -  %s%s", !strcmp(getenv("PCE_LAUNCHER_ED"), "pro") ? "Turbo EverDrive PRO" : "Turbo EverDrive",
+                         ed_dir[0] ? ed_dir : "SD card", nreal && REAL(sel) ? "" : "");
+                if (nreal && REAL(sel)) { size_t l = strlen(c2); snprintf(c2 + l, sizeof c2 - l, "  -  %d of %d", sel - npin + 1, nreal); }
+                text(f_hint, c2, dim, list_x + list_w, H * 5 / 100, 2);
+            }
         }
         fill(list_x, H * 17 / 100, list_w, H / 240 + 1, accent.r, accent.g, accent.b, 255);
 
@@ -3575,6 +3736,9 @@ int main(int argc, char **argv)
             text(f_item, l1, white, list_x, by + H / 50, 0);
             if (*l2) text(f_hint, l2, dim, list_x, by + H / 50 + TTF_FontHeight(f_item), 0);
         }
+        if (cur_tab == T_ED && !nreal)
+            text(f_hint, ed_err ? "Couldn't read the EverDrive's SD card. Check the card is in, then try again."
+                                : "No folders or games ArchGX can play here (.pce .sgx .cue .ccd .chd).", dim, W / 2, H * 81 / 100, 1);
         if (!nreal && !no_games_tab(cur_tab)) {
             const char *m = cur_tab == T_RECENT ? "The games you play appear here." : !ntotal
                 ? "No games yet: insert a HuCard, or copy games (.pce .sgx .cue .chd) into \"games\" on the SD card."
@@ -3592,7 +3756,11 @@ int main(int argc, char **argv)
                 fill(list_x - W / 80, y, list_w + W / 40, row_h - 4, 255, 255, 255, 40);
                 fill(list_x - W / 80, y, W / 200 + 2, row_h - 4, accent.r, accent.g, accent.b, 255);
             }
-            if (REAL(top + i) && g->kind == K_DIR)
+            if (cur_tab == T_ED && REAL(top + i) && g->kind != K_DIR) {
+                char tag[40];
+                snprintf(tag, sizeof tag, "%s%s%s", g->check == C_OK ? "In library" : "", g->check == C_OK && g->kind == K_CD ? "  " : "", g->kind == K_CD ? "CD" : "");
+                text(f_hint, tag, g->check == C_OK ? c_ok : dim, list_x + list_w, y + (row_h - 4 - TTF_FontHeight(f_hint)) / 2, 2);
+            } else if (REAL(top + i) && g->kind == K_DIR)
                 text(f_hint, "Folder", dim, list_x + list_w, y + (row_h - 4 - TTF_FontHeight(f_hint)) / 2, 2);
             else if (REAL(top + i) && ((cur_tab == T_RECENT && g->kind != K_HUCARD) || g->check == C_MOD || (dbg_val[D_CRC] && g->crc[0]))) {
                 static const char *kn[] = { "", "SGX", "CD", "" };
@@ -3607,12 +3775,12 @@ int main(int argc, char **argv)
             if (g->tex) {
                 SDL_Rect dst = { list_x + W / 60, y + (row_h - 4 - g->th) / 2, g->tw, g->th };
                 SDL_Rect src;
-                int tagw = (cur_tab == T_RECENT && g->kind ? W / 20 : 0) + (g->check == C_MOD || (dbg_val[D_CRC] && g->crc[0]) ? W / 8 : 0);
+                int tagw = (cur_tab == T_ED ? W / 7 : 0) + (cur_tab == T_RECENT && g->kind ? W / 20 : 0) + (g->check == C_MOD || (dbg_val[D_CRC] && g->crc[0]) ? W / 8 : 0);
                 if (dst.w > list_w - W / 30 - tagw) dst.w = list_w - W / 30 - tagw;
                 src.x = 0; src.y = 0; src.w = dst.w; src.h = g->th;
                 SDL_SetTextureAlphaMod(g->tex, top + i == sel ? 255 : 190);
                 if (REAL(top + i)) {          /* green: matches the database, amber: modified?, grey: unknown */
-                    SDL_Color c = g->kind == K_DIR ? white : g->check == C_OK ? c_ok : g->check == C_MOD ? c_mod : c_unk;
+                    SDL_Color c = g->kind == K_DIR ? white : g->check == C_OK ? c_ok : g->check == C_MOD ? c_mod : cur_tab == T_ED ? white : c_unk;
                     SDL_SetTextureColorMod(g->tex, c.r, c.g, c.b);
                 }
                 SDL_RenderCopy(ren, g->tex, &src, &dst);
@@ -3626,6 +3794,15 @@ int main(int argc, char **argv)
             fill(list_x + list_w + W / 40, bar_y, W / 320 + 1, bar_h, accent.r, accent.g, accent.b, 255);
         }
         if (!ngames) text(f_hint, "Left/Right  Tabs", dim, W / 2, H * 91 / 100, 1);
+        else if (cur_tab == T_ED)
+            text(f_hint, !strcmp(games[sel].path, "__ED__:retry") ? "I / RUN  Read the EverDrive's SD card again"
+                       : games[sel].kind == K_DIR ? (ed_dir[0] ? "I  Open folder       SELECT  Copy the whole folder       II  Back"
+                                                             : "I  Open folder       SELECT  Copy the whole folder       Left/Right  Tabs")
+                       : games[sel].check == C_OK ? (ed_dir[0] ? "I / RUN  Play (it's in the library)       SELECT  Options       II  Back"
+                                                              : "I / RUN  Play (it's in the library)       SELECT  Options       Left/Right  Tabs")
+                       : ed_dir[0] ? "I / RUN  Copy to the library and play       SELECT  Options       II  Back"
+                                   : "I / RUN  Copy to the library and play       SELECT  Options       Left/Right  Tabs",
+                 dim, W / 2, H * 91 / 100, 1);
         else text(f_hint, !REAL(sel) ? (!strcmp(games[sel].path, "__CART__") ? "I / RUN  Play the HuCard that is in the slot"
                                    : !strcmp(games[sel].path, "__RIPCD__") ? "I / RUN  Copy the CD to the SD card (first time only) and play it"
                                    : !strcmp(games[sel].path, "__USB__") ? "I / RUN  Copy games and saves from or to the USB stick"
@@ -3658,6 +3835,18 @@ int main(int argc, char **argv)
                 int y = py + row_h * (i + 1) + row_h / 4;
                 if (i == opt) fill(px + W / 60, y, pw - W / 30, row_h - 6, 255, 255, 255, 40);
                 text(f_item, dest_name[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
+            }
+        }
+        if (mode == M_EDOPT) {
+            static const char *fi[] = { "Play", "Copy to ArchGX", "Copy the whole folder", "Cancel" }, *di[] = { "Copy the whole folder to ArchGX", "Cancel" };
+            int isdir = games[sel].kind == K_DIR, nit = isdir ? 2 : 4;
+            int pw = W * 50 / 100, ph = row_h * (nit + 2), px, py;
+            panel(pw, ph, &px, &py);
+            text(f_hint, games[sel].label, dim, px + pw / 2, py + row_h / 3, 1);
+            for (i = 0; i < nit; i++) {
+                int y = py + row_h * (i + 1) + row_h / 4;
+                if (i == opt) fill(px + W / 60, y, pw - W / 30, row_h - 6, 255, 255, 255, 40);
+                text(f_item, isdir ? di[i] : fi[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
             }
         }
         if (mode == M_USB) {
