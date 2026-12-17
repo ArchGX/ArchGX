@@ -3416,7 +3416,7 @@ int main(int argc, char **argv)
             if (!no_games_tab(cur_tab)) text(f_hint, cnt, dim, list_x + list_w, H * 5 / 100, 2);
             else if (cur_tab == T_ED) {
                 char c2[700];
-                snprintf(c2, sizeof c2, "%s  -  %s%s", !strcmp(getenv("PCE_LAUNCHER_ED"), "pro") ? "Turbo EverDrive PRO" : "Turbo EverDrive",
+                snprintf(c2, sizeof c2, "%s  -  %s%s", !strcmp(getenv("PCE_LAUNCHER_ED"), "pro") ? "EverDrive PRO" : "EverDrive v2",
                          ed_dir[0] ? (strrchr(ed_dir, '/') ? strrchr(ed_dir, '/') + 1 : ed_dir) : "SD card", "");
                 if (nreal && REAL(sel)) { size_t l = strlen(c2); snprintf(c2 + l, sizeof c2 - l, "  -  %d of %d", sel - npin + 1, nreal); }
                 text(f_hint, c2, dim, list_x + list_w, H * 5 / 100, 2);
