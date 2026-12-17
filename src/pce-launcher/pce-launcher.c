@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta16"
+#define ARCHGX_VERSION "GP2.4-beta17"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -1582,12 +1582,12 @@ static int ig_wait_file(const char *p, Uint32 timeout_ms)
 
 /* ---- settings ---- */
 #define NFILTERS 3                             /* Off, Scanlines, Composite TV */
-enum { OPT_ASPECT, OPT_FILTER, OPT_SMOOTH, OPT_PALETTE, OPT_VOLUME, OPT_FLICKER, OPT_TURBO1, OPT_TURBO2, OPT_REWIND, OPT_N };
-static const char *opt_label[OPT_N] = { "Aspect ratio", "Screen filter", "Smoothing", "Composite colours", "Volume",
+enum { OPT_ASPECT, OPT_FILTER, OPT_SMOOTH, OPT_INTEGER, OPT_PALETTE, OPT_VOLUME, OPT_FLICKER, OPT_TURBO1, OPT_TURBO2, OPT_REWIND, OPT_N };
+static const char *opt_label[OPT_N] = { "Aspect ratio", "Screen filter", "Smoothing", "Integer scale", "Composite colours", "Volume",
                                          "Reduce flicker", "Turbo I", "Turbo II", "Rewind snapshots" };
-static const char *opt_key[OPT_N] = { "aspect", "filter", "smooth", "palette", "volume", "flicker", "turbo1", "turbo2", "rewind" };
-static const int opt_max[OPT_N] = { 1, NFILTERS - 1, 1, 1, 10, 1, 1, 1, 1 };
-static int opt_val[OPT_N] = { 0, 0, 0, 0, 10, 0, 0, 0, 1 };   /* rewind snapshots on, as before (beta13 switch: stutter test) */
+static const char *opt_key[OPT_N] = { "aspect", "filter", "smooth", "integer", "palette", "volume", "flicker", "turbo1", "turbo2", "rewind" };
+static const int opt_max[OPT_N] = { 1, NFILTERS - 1, 1, 1, 1, 10, 1, 1, 1, 1 };
+static int opt_val[OPT_N] = { 0, 0, 0, 1, 0, 10, 0, 0, 0, 1 };   /* rewind snapshots on, as before (beta13 switch: stutter test) */
 static int opt_switch = -1;                    /* switch position when last seen */
 static char opt_order[256];                    /* controller order: "vid:pid:n,..." (empty = USB pads first) */
 static int opt_dirty;                          /* changed in Options, not yet applied */
@@ -1655,8 +1655,8 @@ static void settings_save(void)
     snprintf(tmp, sizeof tmp, "%s.new", RA_SET);
     if ((f = fopen(tmp, "w"))) {
         int vol = opt_val[OPT_VOLUME];
-        fprintf(f, "aspect=%d\nfilter=%s\nsmooth=%d\nvolume=%d\nsprites=%d\nturbo1=%d\nturbo2=%d\npalette=%d\n",
-                opt_val[OPT_ASPECT], filter_files[opt_val[OPT_FILTER]], opt_val[OPT_SMOOTH],
+        fprintf(f, "aspect=%d\nfilter=%s\nsmooth=%d\ninteger=%d\nvolume=%d\nsprites=%d\nturbo1=%d\nturbo2=%d\npalette=%d\n",
+                opt_val[OPT_ASPECT], filter_files[opt_val[OPT_FILTER]], opt_val[OPT_SMOOTH], opt_val[OPT_INTEGER],
                 vol == 0 ? -80 : (vol - 10) * 3, opt_val[OPT_FLICKER], opt_val[OPT_TURBO1], opt_val[OPT_TURBO2],
                 opt_val[OPT_PALETTE]);
         fprintf(f, "order=%s\n", opt_order);

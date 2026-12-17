@@ -417,11 +417,13 @@ apply_settings() {
 	smooth=$(setting smooth 0); vol=$(setting volume 10)
 	if [ "$vol" -le 0 ] 2>/dev/null; then db=-80; else db=$(( (vol - 10) * 3 )); fi
 	[ "$smooth" = 1 ] && sm=true || sm=false
+	[ "$(setting integer 1)" = 1 ] && int=true || int=false   # integer scale, on by default (beta17)
 	cat > $GX_SET_CFG <<-EOC
 		aspect_ratio_index = "$aspect"
 		video_filter_dir = "$FILTER_DIR"
 		video_filter = "$filt"
 		video_smooth = "$sm"
+		video_scale_integer = "$int"
 		audio_volume = "$db"
 		autosave_interval = "60"
 	EOC
@@ -435,7 +437,7 @@ apply_settings() {
 	[ "$(setting palette 0)" = 1 ] && pal=Composite || pal=RGB
 	core_opt pce_fast_palette "$pal"; core_opt sgx_palette "$pal"
 	printf 'turbo1=%s\nturbo2=%s\norder=%s\n' "$(setting turbo1 0)" "$(setting turbo2 0)" "$(setting order '')" > $TMP/ra-set
-	log "settings: aspect=$aspect filter=${filt##*/} smooth=$smooth volume=$vol flicker=$spr palette=$pal turbo=$(setting turbo1 0)/$(setting turbo2 0)"
+	log "settings: aspect=$aspect filter=${filt##*/} smooth=$smooth integer=$int volume=$vol flicker=$spr palette=$pal turbo=$(setting turbo1 0)/$(setting turbo2 0)"
 }
 
 # move a game to the top of the recently played list (file names, newest first)

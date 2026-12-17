@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta17: smoother picture and sound
+
+- RetroArch audio sync on (the stock config had it off): the game is paced by the audio output.
+- Options > Integer scale (on by default): whole-number picture size, 3x at 720p, even pixel rows. Applied live from the in-game menu.
+- From a customer report: both settings "made a big difference".
+
 ## GP2.4-beta16: faster Copy to EverDrive
 
 - Copy to EverDrive uses GX Reader firmware 1.5.0's bulk write (the board runs the 1 KB acks); older firmware keeps the old path. Write speed logged (`gx-cart: put ... KB/s`).

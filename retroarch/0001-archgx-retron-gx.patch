@@ -283,7 +283,7 @@ index 42c8fa2..67aa2a2 100644
  #include "retroarch.h"
  
  #include "command.h"
-@@ -3350,6 +3352,247 @@ void runloop_unset(enum runloop_action action)
+@@ -3350,6 +3352,257 @@ void runloop_unset(enum runloop_action action)
   * button input in order to wake up the loop,
   * -1 if we forcibly quit out of the RetroArch iteration loop.
   **/
@@ -416,6 +416,16 @@ index 42c8fa2..67aa2a2 100644
 +      {
 +         settings->bools.video_smooth = v;
 +         video_driver_set_filtering(1, v);
++      }
++   }
++   else if (string_is_equal(key, "integer"))
++   {
++      /* integer scale: whole-number picture size (3x at 720p), even pixel rows */
++      bool v = val[0] == '1';
++      if (settings->bools.video_scale_integer != v)
++      {
++         settings->bools.video_scale_integer = v;
++         command_event(CMD_EVENT_VIDEO_SET_ASPECT_RATIO, NULL);
 +      }
 +   }
 +   else if (string_is_equal(key, "volume"))
