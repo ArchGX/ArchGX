@@ -480,6 +480,7 @@ run_game() {
 		sleep 0.1; n=$((n+1))
 	done
 	status_close
+	gt0=$(sed 's/ .*//; s/\.//' /proc/uptime)  # play time in 1/100 s, for the pace line
 	ig=""
 	if [ -n "$started" ]; then                # in-game menu: RUN + SELECT
 		/usr/bin/pce-launcher --ingame $RA_FIFO "$SAVES/$base" "$title" >> $LOGD/ingame.log 2>&1 &
@@ -514,6 +515,11 @@ session_stats() {
 		pm=$(( $4 * 1000 / $3 )); fs="$4 of $3 frames dropped ($((pm / 10)).$((pm % 10))%)"
 	else fs="no frame count"; fi
 	log "frames: $fs"
+	# pace: frames shown against the time played. A game that waits for its data runs slow
+	# without dropping frames (time in the in-game menu counts as slow too)
+	gel=$(( $(sed 's/ .*//; s/\.//' /proc/uptime) - ${gt0:-0} ))
+	[ -n "$3" ] && [ "$3" -gt 0 ] && [ "$gel" -gt 500 ] &&
+		log "pace: $(( $3 * 10000 / (gel * 60) ))% of full speed ($3 frames in $((gel / 100)) s)"
 	printf '%s\n%s\n%s\n' "$1" "$fs" "$ex" > $LOGD/last-session.txt
 }
 
@@ -846,6 +852,17 @@ ed_play_instant() {
 		sleep 0.2
 	done
 	log "everdrive: instant play: mounted after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s"
+	# head start: gx-cart fetches the start of every track first (at most ~30 s), then says "ready"
+	while ! grep -qx ready $TMP/ted.out && kill -0 $epid 2>/dev/null; do
+		if [ -f $TMP/status.abort ]; then ed_edfs_stop; ed_cleanup "$ed"; rm -f $TMP/status.abort; return 2; fi
+		[ $(( $(cut -d. -f1 /proc/uptime) - et0 )) -gt 90 ] && break
+		set -- $(grep '^progress head' $TMP/ted.out | tail -1)
+		[ -n "$5" ] && status "$et" "Getting the game ready: $(mb_text $4) of $(mb_text $5)" "$3" cancel
+		sleep 0.3
+	done
+	kill -0 $epid 2>/dev/null || { wait $epid; grep -v '^progress' $TMP/ted.out >> "$LOG"; ed_cleanup "$ed"
+		log "everdrive: instant play stopped before the game started: play while copying instead"; return 9; }
+	log "everdrive: instant play: ready after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s"
 	status "$et" "Starting. Keep the EverDrive in until the copy finishes" 100 ""; sleep 1
 	status_close; focus_game "$ed/$eb"
 	ed_bgstatus "${et#Copying }" &
@@ -1014,11 +1031,15 @@ ed_action() {
 	case "$2" in */*) ED_DIR=${2%/*} ;; *) ED_DIR="" ;; esac       # back to the same folder afterwards
 	ted_kind > /dev/null || { show_error "No Turbo EverDrive in the slot" "Insert it and try again"; return; }
 	case "$1" in
-	play|copy)
+	play|playnow|copy)
 		b=$(basename "$2"); dd=$(ed_dest "$2")
 		[ -n "$dd" ] || { show_error "ArchGX can't play this file" "$b"; return; }
 		case "$1:$b" in
-		play:*.[cC][uU][eE])                                   # CD game: instant play, else start while it copies
+		play:*.[cC][uU][eE])                                   # CD game: start while it copies (tested, the default)
+			ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
+			[ $r = 0 ] || ed_fail $r
+			return ;;
+		playnow:*.[cC][uU][eE])                                # "Play now (experimental)": instant play, else as above
 			ed_play_instant "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
 			[ $r = 9 ] && { ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?; }
 			[ $r = 0 ] || ed_fail $r
@@ -1027,7 +1048,7 @@ ed_action() {
 		ed_job "Copying $(title_of "$b")" "$2" "$dd"; r=$?
 		[ $r = 0 ] || { ed_fail $r; return; }
 		sync
-		if [ "$1" = play ]; then status_close; focus_game "$dd/$b"; run_game "$dd/$b"
+		if [ "$1" != copy ]; then status_close; focus_game "$dd/$b"; run_game "$dd/$b"
 		else status_show "$(title_of "$b") is in the library" "${dd#$GAMES/}" 100 ""; sleep 2; status_close; fi ;;
 	copydir)
 		ED_DIR=$(dirname "/$2"); ED_DIR=${ED_DIR#/}

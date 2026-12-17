@@ -43,7 +43,7 @@ $CC -o "$OUT/obj/pce-launcher" "$OUT/obj/pce-launcher.o" "$OUT/obj/glibc226_shim
 $STRIP -o "$PAY/usr/bin/pce-launcher" "$OUT/obj/pce-launcher"
 
 echo "== gx-cart (GX Reader board tool)"
-$CC $CFLAGS -I"$SYSROOT/inc" -o "$OUT/obj/gx-cart" "$TOP/src/gx-cart/gx-cart.c" "$OUT/obj/glibc226_shim.o" -L"$SYSROOT/lib" $LINK -lusb-1.0
+$CC $CFLAGS -I"$SYSROOT/inc" -o "$OUT/obj/gx-cart" "$TOP/src/gx-cart/gx-cart.c" "$OUT/obj/glibc226_shim.o" -L"$SYSROOT/lib" $LINK -lusb-1.0 -lpthread
 $STRIP -o "$PAY/usr/bin/gx-cart" "$OUT/obj/gx-cart"
 
 echo "== pce-normalize"
