@@ -831,6 +831,82 @@ ed_job() {
 	[ $r = 4 ] && { set -- $(grep '^nospace' $TMP/ted.out); ed_need=$2; ed_free=$3; }
 	return $r
 }
+# Instant play (fw 1.4+, the kernel's FUSE): gx-cart mounts the game at
+# $TMP/edfs with every file at full size; reads not copied yet come from the
+# cart there and then, and the game is copied into the library meanwhile.
+# $1 = title, $2 = .cue on the cart, $3 = library folder, $4 = the .cue's name.
+# 0 = played (and copied, or stopped by the user); 9 = couldn't mount: the
+# caller falls back to play-while-copying; else as ed_job.
+ed_play_instant() {
+	et=$1; es=$2; ed=$3; eb=$4; mnt=$TMP/edfs
+	log "everdrive: instant play $es -> $ed"
+	umount -l "$mnt" 2>/dev/null; rm -f "$mnt.stop" $TMP/status.abort; : > $TMP/ted.out
+	status_show "$et" "Reading the EverDrive..." "-" cancel
+	$GX_CART ted mount "$es" "$ed" "$mnt" > $TMP/ted.out 2>> "$LOG" & epid=$!
+	et0=$(cut -d. -f1 /proc/uptime)
+	while ! grep -qx mounted $TMP/ted.out; do
+		if ! kill -0 $epid 2>/dev/null; then                   # gave up before mounting
+			wait $epid; r=$?
+			grep -v '^progress' $TMP/ted.out >> "$LOG"
+			ed_cleanup "$ed"
+			[ $r = 4 ] && { set -- $(grep '^nospace' $TMP/ted.out); ed_need=$2; ed_free=$3; return 4; }
+			log "everdrive: instant play not available (gx-cart $r): play while copying instead"
+			return 9
+		fi
+		if [ -f $TMP/status.abort ]; then touch "$mnt.stop"; kill $epid 2>/dev/null; wait $epid; ed_cleanup "$ed"; rm -f $TMP/status.abort; return 2; fi
+		if [ $(( $(cut -d. -f1 /proc/uptime) - et0 )) -gt 40 ]; then
+			log "everdrive: instant play: no mount after 40 s"; kill $epid 2>/dev/null; wait $epid; ed_cleanup "$ed"; return 9
+		fi
+		sleep 0.2
+	done
+	log "everdrive: instant play: mounted after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s"
+	status "$et" "Starting. Keep the EverDrive in until the copy finishes" 100 ""; sleep 1
+	status_close; focus_game "$ed/$eb"
+	ed_bgstatus "${et#Copying }" &
+	bgpid=$!
+	run_game "$mnt/$eb"
+	kill $bgpid 2>/dev/null; wait $bgpid 2>/dev/null; rm -f $TMP/bgcopy
+	if ! grep -qx copied $TMP/ted.out && kill -0 $epid 2>/dev/null; then    # quit before the copy finished
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); sub="${3:-0}% copied"
+		[ "${4:-0}" -gt 0 ] && { left=$(( el * ($5 - $4) / $4 )); sub="$sub  ·  $((left / 60)):$(printf %02d $((left % 60))) left"; }
+		if [ "$(ask "Still copying ${et#Copying }" "$sub. It keeps copying unless you stop it" "Keep copying" "!Stop and delete it")" = 2 ]; then
+			ed_edfs_stop; ed_cleanup "$ed"; log "everdrive: copy stopped after the game"
+			status_show "Copy stopped" "The unfinished game was removed" "" ""; sleep 2; status_close
+			return 0
+		fi
+		rm -f $TMP/status.abort
+		status_show "Finishing the copy" "$et" "-" cancel
+		while ! grep -qx copied $TMP/ted.out && kill -0 $epid 2>/dev/null; do
+			sleep 0.5
+			if [ -f $TMP/status.abort ]; then
+				ed_edfs_stop; ed_cleanup "$ed"; rm -f $TMP/status.abort; log "everdrive: copy cancelled"
+				status_show "Copy cancelled" "The unfinished game was removed" "" ""; sleep 2; status_close
+				return 0
+			fi
+			set -- $(grep '^progress' $TMP/ted.out | tail -1)
+			[ "$2" = copy ] && status "Finishing the copy" "${et#Copying }: $(mb_text $4) of $(mb_text $5)" "$3" cancel
+		done
+	fi
+	ok=""; grep -qx copied $TMP/ted.out && ok=1
+	ed_edfs_stop
+	grep -v '^progress' $TMP/ted.out >> "$LOG"
+	if [ -z "$ok" ]; then
+		log "everdrive: instant play: the copy didn't finish: unfinished game removed"
+		ed_cleanup "$ed"
+		show_error "The copy didn't finish" "Play the game from the EverDrive tab again to copy it"
+		return 0
+	fi
+	sync; log "everdrive: copy finished"; status_close
+	return 0
+}
+# stop the instant-play gx-cart (it unmounts) and wait for it
+ed_edfs_stop() {
+	touch "$mnt.stop"; kill $epid 2>/dev/null
+	n=0; while kill -0 $epid 2>/dev/null && [ $n -lt 50 ]; do sleep 0.2; n=$((n + 1)); done
+	kill -9 $epid 2>/dev/null; wait $epid 2>/dev/null
+	umount -l "$mnt" 2>/dev/null; rm -f "$mnt.stop"
+}
 # Play a CD game (.cue) while it copies: gx-cart makes the files full size, copies
 # the data tracks first and says "ready"; the game starts then and the rest
 # (music) keeps copying. A music track not copied yet plays silent until it
@@ -956,8 +1032,9 @@ ed_action() {
 		b=$(basename "$2"); dd=$(ed_dest "$2")
 		[ -n "$dd" ] || { show_error "ArchGX can't play this file" "$b"; return; }
 		case "$1:$b" in
-		play:*.[cC][uU][eE])                                   # CD game: start while it copies
-			ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
+		play:*.[cC][uU][eE])                                   # CD game: instant play, else start while it copies
+			ed_play_instant "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
+			[ $r = 9 ] && { ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?; }
 			[ $r = 0 ] || ed_fail $r
 			return ;;
 		esac

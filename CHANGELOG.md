@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta14: EverDrive instant play
+
+- CD games on a Turbo EverDrive start within seconds: `gx-cart ted mount` serves the game from the cart through FUSE while it copies into the library in the background. If the mount doesn't work, the console falls back to play-while-copying (beta11).
+- The EverDrive tab header says "EverDrive PRO" / "EverDrive v2", so it no longer touches "Game Library".
+- Needs GX Reader firmware 1.4.2.
+
 ## GP2.4-beta13: reader update fix, rewind switch
 
 - Reader firmware updates no longer show "The reader couldn't be updated" when the board did restart into its update mode (the restart command can report an error as the board resets). The updater now waits for the update drive and only reports a failure if it never appears. The restart command's result is logged.
