@@ -1025,6 +1025,68 @@ ed_games_in() {
 		esac
 	done
 }
+# Copy a library game to the EverDrive's SD card (TED PRO only), into ArchGX/<same
+# folders as the library>: a .cue with every file it names, a .ccd with its .img/.sub,
+# else the one file. gx-cart writes each file, reads it back and compares the CRC; a
+# file already there at the same size is skipped. II cancels: files written in this
+# run are deleted from the cart. $1 = the game in the library.
+ed_put() {
+	pg=$1; pb=$(basename "$pg"); pt=$(title_of "$pb")
+	case "$(ted_kind)" in
+	pro) ;;
+	v2) show_error "Copying to the EverDrive needs a TED PRO" "The TED v2 can only be filled from a PC"; return ;;
+	*) show_error "No Turbo EverDrive in the slot" "Insert a TED PRO and try again"; return ;;
+	esac
+	rel=${pg#$GAMES/}; pd=$(dirname "$rel"); [ "$pd" = . ] && pd=""
+	cdir="ArchGX${pd:+/$pd}"
+	set -- "$pg"
+	case "$pb" in
+	*.[cC][uU][eE])
+		while IFS= read -r l; do
+			l=$(printf '%s' "$l" | tr -d '\r'); l=${l#"${l%%[! 	]*}"}
+			case "$l" in [Ff][Ii][Ll][Ee]\ *) ;; *) continue ;; esac
+			n=${l#* }; case "$n" in \"*) n=${n#\"}; n=${n%%\"*} ;; *) n=${n%% *} ;; esac
+			n=$(basename "$n"); [ -f "$(dirname "$pg")/$n" ] && set -- "$@" "$(dirname "$pg")/$n"
+		done < "$pg" ;;
+	*.[cC][cC][dD])
+		for x in img sub IMG SUB; do [ -f "${pg%.*}.$x" ] && set -- "$@" "${pg%.*}.$x"; done ;;
+	esac
+	log "everdrive: copy to the EverDrive $rel -> $cdir ($# files)"
+	rm -f $TMP/status.abort; : > $TMP/ted.out
+	status_show "Copying to the EverDrive" "$pt" "-" cancel
+	$GX_CART ted put "$cdir" "$@" > $TMP/ted.out 2>> "$LOG" & epid=$!
+	et0=$(cut -d. -f1 /proc/uptime)
+	while kill -0 $epid 2>/dev/null; do
+		sleep 0.3
+		if [ -f $TMP/status.abort ]; then
+			kill $epid 2>/dev/null; wait $epid
+			grep '^file ' $TMP/ted.out | while read -r _ rest; do $GX_CART ted rm "$cdir/${rest% *}" 2>> "$LOG"; done
+			rm -f $TMP/status.abort; log "everdrive: copy to the EverDrive cancelled"
+			status_show "Copy cancelled" "Nothing was left half-copied on the EverDrive" "" ""; sleep 2; status_close
+			return
+		fi
+		ph=$(grep -E '^(file|verify) ' $TMP/ted.out | tail -1 | cut -d' ' -f1)
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		[ -n "$5" ] && [ "$5" -gt 0 ] || continue
+		if [ "$ph" = verify ]; then status "Copying to the EverDrive" "$pt: checking the copy" "$3" cancel
+		else
+			el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); sub="$pt: $(mb_text $4) of $(mb_text $5)"
+			[ "$4" -gt 0 ] && [ $el -ge 3 ] && { left=$(( el * ($5 - $4) / $4 )); sub="$sub  ·  $((left / 60)):$(printf %02d $((left % 60))) left"; }
+			status "Copying to the EverDrive" "$sub" "$3" cancel
+		fi
+	done
+	wait $epid; r=$?
+	grep -v '^progress' $TMP/ted.out >> "$LOG"
+	case $r in
+	0)  if grep -q '^ok ' $TMP/ted.out; then status_show "$pt is on the EverDrive" "$cdir" 100 ""
+	    else status_show "$pt is already on the EverDrive" "$cdir" 100 ""; fi
+	    log "everdrive: copied to the EverDrive"; sleep 2; status_close ;;
+	4)  show_error "Not enough space on the EverDrive" "Make room on its SD card and try again" ;;
+	5)  show_error "The copy on the EverDrive didn't match" "It was removed. Check the EverDrive's SD card and try again" ;;
+	*)  show_error "Copying to the EverDrive failed" "Re-insert the cart and try again" ;;
+	esac
+}
+
 # EverDrive tab actions: play, copy (one game), copydir (a whole folder)
 ed_action() {
 	ED_TAB=1
@@ -1595,6 +1657,7 @@ while :; do
 	0:__REPORT__)     report_job ""; fails=0 ;;
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
 	0:__ED__:*)       m=${choice#__ED__:}; ed_action "${m%%:*}" "${m#*:}"; fails=0 ;;
+	0:__TOED__:*)     ed_put "${choice#__TOED__:}"; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;
 	*)              fails=$((fails+1)); log "picker exited ($rc)"; ensure_display
