@@ -16,7 +16,7 @@
 #include <time.h>
 #include <ctype.h>
 
-enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ, C_STREAM, C_PRO_MEMLOAD };
+enum { C_PRO_LOCK = 0x0E, C_PRO_TX, C_PRO_RX, C_TED2_INIT, C_TED2_LBA, C_TED2_READ, C_PRO_MEM_ADDR, C_PRO_MEM_READ, C_STREAM, C_PRO_MEMLOAD, C_PRO_WRITE };
 #define PRO_FIFO  0x1FFFF0u
 #define PRO_FSTAT 0x1FFFF2u
 #define PRO_SSTAT 0x1FFFF3u
@@ -595,6 +595,26 @@ static int pro_rm(const char *path)
     if (pro_cmd(0xD3, a, put_str(a, path))) return -1;
     return pro_check(10);
 }
+/* fw 1.5.0: the data of an FWR already sent, over the bulk OUT endpoint; the board reads the PRO's ack
+ * before every 1 KB itself. 0 ok; else -1, with the PRO's error (or the board's F1-F3) in *perr */
+static int pro_bulk_write(const uint8_t *d, uint32_t n, int *perr)
+{
+    uint8_t l4[4] = { n, n >> 8, n >> 16, n >> 24 }, s[8] = { 0 };
+    int got = 0, rc;
+    double t0;
+    *perr = 0;
+    if (cout(C_PRO_WRITE, l4, 4, 0) != 4) return -1;
+    rc = libusb_bulk_transfer(h, 0x05, (uint8_t *)d, (int)n, &got, 30000);
+    t0 = now_s();
+    for (;;) {                                             /* the last block goes to the PRO after USB is done */
+        if (cin(C_PRO_WRITE, s, 8) != 8) return -1;
+        if (s[0] != 1) break;
+        if (now_s() - t0 > 15) { uint8_t z[4] = { 0 }; cout(C_PRO_WRITE, z, 4, 0); return -1; }
+        usleep(500);
+    }
+    if (s[0] == 2) { *perr = s[1]; return -1; }
+    return rc || got != (int)n ? -1 : 0;
+}
 static int pro_put(const char *src, const char *dst, uint64_t *done, uint64_t total, uint32_t *crc_out)
 {
     static uint8_t buf[PUT_PIECE];
@@ -617,7 +637,15 @@ static int pro_put(const char *src, const char *dst, uint64_t *done, uint64_t to
         uint8_t l4[4] = { piece, piece >> 8, piece >> 16, piece >> 24 };
         if (fread(buf, 1, piece, f) != piece) { perror(src); goto fail; }
         if (pro_cmd(0xCC, l4, 4)) goto fail;
-        for (o = 0; o < piece; o += 1024) {
+        if (proto >= 6 && bulk_ok()) {                    /* fw 1.5.0: one bulk transfer, acks on the board */
+            int pe = 0;
+            if (pro_bulk_write(buf, piece, &pe)) {
+                if (pe && pe < 0xF0) fprintf(stderr, "gx-cart: EverDrive write error %d on %s\n", pe, dst);
+                else fprintf(stderr, "gx-cart: EverDrive stopped answering while writing %s%s\n", dst, pe == 0xF1 ? " (no ack)" : "");
+                full = pe == 7; goto fail;
+            }
+            { uint32_t i; for (i = 0; i < piece; i++) c = crc_tab[(c ^ buf[i]) & 0xFF] ^ (c >> 8); }
+        } else for (o = 0; o < piece; o += 1024) {
             uint32_t k = piece - o > 1024 ? 1024 : piece - o, i;
             uint8_t r;
             if (pro_rx(&r, 1, 10) != 1) { fprintf(stderr, "gx-cart: EverDrive stopped answering while writing %s\n", dst); goto fail; }
@@ -660,14 +688,17 @@ static int ted_put(int nf, char **files, const char *dir)
         uint32_t have, crc = 0, back = 0; int isd;
         uint64_t vd = 0;
         FILE *nul;
+        double tw, tv;
         snprintf(dst, sizeof dst, "%s%s%s", d, *d ? "/" : "", base_of(files[k]));
         stat(files[k], &st);
         if (!pro_info(dst, &have, &isd) && !isd && have == (uint64_t)st.st_size) {
             printf("have %s\n", base_of(files[k])); done += have; fflush(stdout); continue;
         }
         printf("file %s %llu\n", base_of(files[k]), (unsigned long long)st.st_size); fflush(stdout);
+        tw = now_s();
         if ((rc = pro_put(files[k], dst, &done, total, &crc))) { if (rc == 4) { printf("nospace\n"); fflush(stdout); } return rc; }
         printf("verify %s\n", base_of(files[k])); fflush(stdout);
+        tw = now_s() - tw; tv = now_s();
         if (!(nul = fopen("/dev/null", "wb"))) return 1;
         rc = t_get(dst, nul, 0, &vd, (uint64_t)st.st_size, &back);
         fclose(nul);
@@ -676,6 +707,9 @@ static int ted_put(int nf, char **files, const char *dir)
             pro_rm(dst);
             return rc ? 1 : 5;
         }
+        tv = now_s() - tv;
+        fprintf(stderr, "gx-cart: put %s: %llu KB written in %.1f s (%.0f KB/s, %s), checked in %.1f s\n", base_of(files[k]),
+                (unsigned long long)st.st_size / 1024, tw, tw > 0 ? st.st_size / 1024.0 / tw : 0, proto >= 6 && bulk_ok() ? "bulk" : "acks over USB", tv);
         printf("ok %s %08x\n", base_of(files[k]), crc); fflush(stdout);
     }
     return 0;

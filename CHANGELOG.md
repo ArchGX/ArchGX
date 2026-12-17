@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta16: faster Copy to EverDrive
+
+- Copy to EverDrive uses GX Reader firmware 1.5.0's bulk write (the board runs the 1 KB acks); older firmware keeps the old path. Write speed logged (`gx-cart: put ... KB/s`).
+- Instant play: head start at most 6 MB / 20 s in 512 KB pieces; one 128 KB block per fetch once the game runs.
+- `pace:` logged only for sessions over 60 s.
+
 ## GP2.4-beta15: play-while-copying default, Copy to EverDrive
 
 - EverDrive CD games: Play = play-while-copying again (beta11). Instant play, reworked (worker thread, stream-ahead, head start), is "Play now (experimental)".

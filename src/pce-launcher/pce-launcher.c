@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta15"
+#define ARCHGX_VERSION "GP2.4-beta16"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5

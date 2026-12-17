@@ -11,10 +11,11 @@
  *    as urgent, and the read waits for that block alone.
  *  - the worker does all the cart I/O, in this order: the urgent block; keeping each stream the
  *    game reads (CD music, data) up to 4 MB ahead; the head start; then the library copy, front to
- *    back, in single 128 KB blocks so an urgent request never waits long.
- * Head start: before "ready", the start of every data track (3 MB) and of every music track (384 KB)
- * is fetched, at most 10 MB or 30 s, so the game's first reads and the first seconds of each tune
- * are already here.
+ *    back. Once the game runs, every fetch is a single 128 KB block, so a block the game is waiting
+ *    for never queues behind more than one other block.
+ * Head start: before "ready", the start of every data track (2 MB) and of every music track (256 KB)
+ * is fetched in 512 KB pieces, at most 6 MB or 20 s, so the game's first reads and the first
+ * second or so of each tune are already here.
  *
  * Output: "total", "mounted", "progress head <pct> <done> <total>" lines, "ready", then
  * "progress copy <pct> <done> <total>" lines and "copied" when the library copy is complete
@@ -31,15 +32,15 @@
 #include <pthread.h>
 
 #define FB_BLK        (128u * 1024)  /* cache block */
-#define FB_STEP       2              /* blocks per fetch for streams and the head start (256 KB) */
+#define FB_HSTEP      4              /* blocks per fetch for the head start (512 KB, before the game runs) */
 #define FB_FILES      64
 #define FB_TRACKS     100
 #define FB_NS         3              /* streams followed at once */
 #define FB_AHEAD      (4u << 20)     /* read-ahead per stream (~24 s of CD music) */
-#define FB_HEAD_DATA  (3u << 20)
-#define FB_HEAD_AUDIO (384u * 1024)  /* ~2 s of music */
-#define FB_HEAD_MAX   (10u << 20)
-#define FB_HEAD_SECS  30
+#define FB_HEAD_DATA  (2u << 20)
+#define FB_HEAD_AUDIO (256u * 1024)  /* ~1.5 s of music, until stream-ahead takes over */
+#define FB_HEAD_MAX   (6u << 20)
+#define FB_HEAD_SECS  20
 #define FB_MAXREAD    (512u * 1024)
 
 /* FUSE protocol 7.23 (what the console's 4.4 kernel speaks; newer kernels accept it) */
@@ -74,7 +75,7 @@ static void fb_sig(int s) { (void)s; fb_stop = 1; }
 /* shared between the threads, under fb_mx */
 static pthread_mutex_t fb_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t fb_cv_work = PTHREAD_COND_INITIALIZER, fb_cv_got = PTHREAD_COND_INITIALIZER;
-static int fb_urg_i = -1, fb_err, fb_wstop, fb_copied, fb_dirty;
+static int fb_urg_i = -1, fb_err, fb_wstop, fb_copied, fb_dirty, fb_ready;
 static uint64_t fb_urg_b, fb_total, fb_tdone;
 static struct { int i; uint64_t pos, seq; double t; } fb_s[FB_NS];
 static struct { int i; uint64_t off, end; } fb_h[2 * FB_TRACKS];
@@ -185,7 +186,7 @@ static int fb_pick(int *pi, uint64_t *pb, int *pn, char *why)
     uint64_t bestbuf = UINT64_MAX, bb = 0;
     double t = fb_now();
     if (fb_urg_i >= 0 && !fb_have(fb_urg_i, fb_urg_b)) {
-        *pi = fb_urg_i; *pb = fb_urg_b; *pn = fb_run(fb_urg_i, fb_urg_b, FB_STEP); *why = 'U'; return 1;
+        *pi = fb_urg_i; *pb = fb_urg_b; *pn = 1; *why = 'U'; return 1;
     }
     for (k = 0; k < FB_NS; k++) {                           /* the stream closest to running dry */
         int i = fb_s[k].i;
@@ -197,12 +198,12 @@ static int fb_pick(int *pi, uint64_t *pb, int *pn, char *why)
         if (b > last || b >= fb_nblk(i)) continue;
         if (b * FB_BLK - (fb_s[k].pos / FB_BLK) * FB_BLK < bestbuf) { bestbuf = b * FB_BLK - (fb_s[k].pos / FB_BLK) * FB_BLK; best = k; bb = b; }
     }
-    if (best >= 0) { *pi = fb_s[best].i; *pb = bb; *pn = fb_run(*pi, bb, FB_STEP); *why = 'S'; return 1; }
+    if (best >= 0) { *pi = fb_s[best].i; *pb = bb; *pn = 1; *why = 'S'; return 1; }
     while (fb_hk < fb_hn) {                                 /* head start */
         int i = fb_h[fb_hk].i;
         uint64_t b = fb_h[fb_hk].off / FB_BLK, e = (fb_h[fb_hk].end + FB_BLK - 1) / FB_BLK;
         while (b < e && fb_have(i, b)) b++;
-        if (b < e) { int n = fb_run(i, b, FB_STEP); if ((uint64_t)n > e - b) n = (int)(e - b); *pi = i; *pb = b; *pn = n; *why = 'H'; return 1; }
+        if (b < e) { int n = fb_run(i, b, fb_ready ? 1 : FB_HSTEP); if ((uint64_t)n > e - b) n = (int)(e - b); *pi = i; *pb = b; *pn = n; *why = 'H'; return 1; }
         fb_hk++;
     }
     if (!fb_copied) {                                       /* the library copy, front to back */
@@ -230,7 +231,7 @@ static void fb_copied_now(const char *libdir)
 static const char *fb_libdir;
 static void *fb_worker(void *arg)
 {
-    static uint8_t buf[FB_STEP * FB_BLK];
+    static uint8_t buf[FB_HSTEP * FB_BLK];
     (void)arg;
     pthread_mutex_lock(&fb_mx);
     while (!fb_wstop) {
@@ -482,7 +483,7 @@ static int fb_mount(const char *cue, const char *libdir, const char *mnt)
     remove(stopf);
     memset(fb, 0, sizeof fb);                               /* fresh state for every mount */
     fb_side = -1; fb_cur = -1; fb_sidelen = 0; fb_pos = UINT64_MAX; fb_stop = 0;
-    fb_urg_i = -1; fb_err = fb_wstop = fb_copied = fb_dirty = 0; fb_total = fb_tdone = 0;
+    fb_urg_i = -1; fb_err = fb_wstop = fb_copied = fb_dirty = fb_ready = 0; fb_total = fb_tdone = 0;
     for (k = 0; k < FB_NS; k++) { fb_s[k].i = -1; fb_s[k].t = 0; }
     fb_nurg = fb_nstream = fb_nhead = fb_nreads = fb_nwaits = fb_iv_reads = fb_iv_waits = 0;
     fb_wait_tot = fb_wait_max = fb_iv_wait_max = 0;
@@ -553,6 +554,7 @@ static int fb_mount(const char *cue, const char *libdir, const char *mnt)
             pthread_mutex_lock(&fb_mx); hd = fb_hk >= fb_hn; a = fb_hdone; b = fb_htotal; pthread_mutex_unlock(&fb_mx);
             if (hd || tn - t0 > FB_HEAD_SECS) {
                 headsaid = 1; thead = tn - t0;
+                pthread_mutex_lock(&fb_mx); fb_ready = 1; pthread_mutex_unlock(&fb_mx);   /* game reads now: one block per fetch */
                 printf("ready\n"); fflush(stdout);
                 fprintf(stderr, "edfs: head start %s after %.1f s (%llu of %llu KB)\n", hd ? "done" : "cut short", thead,
                         (unsigned long long)a / 1024, (unsigned long long)b / 1024);

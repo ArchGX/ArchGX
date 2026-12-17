@@ -529,9 +529,10 @@ session_stats() {
 	else fs="no frame count"; fi
 	log "frames: $fs"
 	# pace: frames shown against the time played. A game that waits for its data runs slow
-	# without dropping frames (time in the in-game menu counts as slow too)
+	# without dropping frames (time in the in-game menu counts as slow too). Only for
+	# sessions over 60 s: in shorter ones start-up and quitting swamp the number
 	gel=$(( $(sed 's/ .*//; s/\.//' /proc/uptime) - ${gt0:-0} ))
-	[ -n "$3" ] && [ "$3" -gt 0 ] && [ "$gel" -gt 500 ] &&
+	[ -n "$3" ] && [ "$3" -gt 0 ] && [ "$gel" -gt 6000 ] &&
 		log "pace: $(( $3 * 10000 / (gel * 60) ))% of full speed ($3 frames in $((gel / 100)) s)"
 	printf '%s\n%s\n%s\n' "$1" "$fs" "$ex" > $LOGD/last-session.txt
 }
