@@ -100,7 +100,20 @@ cart_watch() {
 			[ -f $TMP/cart_game ] && { log "cart pulled: stopping game"; stop_game; }
 		elif [ -n "$mounted" ] && [ ! -f "$CART_FILE" ]; then
 			empty=$((empty+1))   # mounted, no dump yet: remount every 3 s to see new files
-			[ $empty -ge 3 ] && { umount $CART_MNT 2>/dev/null; mounted=""; }
+			if [ $empty -ge 3 ]; then
+				if ! umount $CART_MNT 2>/dev/null; then
+					# busy: detach it anyway so the next mount doesn't fail with "busy" (beta14 logs)
+					if [ -z "$busy_logged" ]; then
+						busy_logged=1; who=""
+						for pid in $(busybox fuser -m $CART_MNT 2>/dev/null); do
+							who="$who $pid:$(cat /proc/$pid/comm 2>/dev/null)"
+						done
+						log "reader busy at unmount (${who# }), detaching"
+					fi
+					umount -l $CART_MNT 2>/dev/null
+				fi
+				mounted=""
+			fi
 		fi
 		sleep 1
 	done
@@ -480,6 +493,7 @@ run_game() {
 		sleep 0.1; n=$((n+1))
 	done
 	status_close
+	gt0=$(sed 's/ .*//; s/\.//' /proc/uptime)  # play time in 1/100 s, for the pace line
 	ig=""
 	if [ -n "$started" ]; then                # in-game menu: RUN + SELECT
 		/usr/bin/pce-launcher --ingame $RA_FIFO "$SAVES/$base" "$title" >> $LOGD/ingame.log 2>&1 &
@@ -514,6 +528,11 @@ session_stats() {
 		pm=$(( $4 * 1000 / $3 )); fs="$4 of $3 frames dropped ($((pm / 10)).$((pm % 10))%)"
 	else fs="no frame count"; fi
 	log "frames: $fs"
+	# pace: frames shown against the time played. A game that waits for its data runs slow
+	# without dropping frames (time in the in-game menu counts as slow too)
+	gel=$(( $(sed 's/ .*//; s/\.//' /proc/uptime) - ${gt0:-0} ))
+	[ -n "$3" ] && [ "$3" -gt 0 ] && [ "$gel" -gt 500 ] &&
+		log "pace: $(( $3 * 10000 / (gel * 60) ))% of full speed ($3 frames in $((gel / 100)) s)"
 	printf '%s\n%s\n%s\n' "$1" "$fs" "$ex" > $LOGD/last-session.txt
 }
 
@@ -860,6 +879,17 @@ ed_play_instant() {
 		sleep 0.2
 	done
 	log "everdrive: instant play: mounted after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s"
+	# head start: gx-cart fetches the start of every track first (at most ~30 s), then says "ready"
+	while ! grep -qx ready $TMP/ted.out && kill -0 $epid 2>/dev/null; do
+		if [ -f $TMP/status.abort ]; then ed_edfs_stop; ed_cleanup "$ed"; rm -f $TMP/status.abort; return 2; fi
+		[ $(( $(cut -d. -f1 /proc/uptime) - et0 )) -gt 90 ] && break
+		set -- $(grep '^progress head' $TMP/ted.out | tail -1)
+		[ -n "$5" ] && status "$et" "Getting the game ready: $(mb_text $4) of $(mb_text $5)" "$3" cancel
+		sleep 0.3
+	done
+	kill -0 $epid 2>/dev/null || { wait $epid; grep -v '^progress' $TMP/ted.out >> "$LOG"; ed_cleanup "$ed"
+		log "everdrive: instant play stopped before the game started: play while copying instead"; return 9; }
+	log "everdrive: instant play: ready after $(( $(cut -d. -f1 /proc/uptime) - et0 )) s"
 	status "$et" "Starting. Keep the EverDrive in until the copy finishes" 100 ""; sleep 1
 	status_close; focus_game "$ed/$eb"
 	ed_bgstatus "${et#Copying }" &
@@ -1022,17 +1052,83 @@ ed_games_in() {
 		esac
 	done
 }
+# Copy a library game to the EverDrive's SD card (TED PRO only), into ArchGX/<same
+# folders as the library>: a .cue with every file it names, a .ccd with its .img/.sub,
+# else the one file. gx-cart writes each file, reads it back and compares the CRC; a
+# file already there at the same size is skipped. II cancels: files written in this
+# run are deleted from the cart. $1 = the game in the library.
+ed_put() {
+	pg=$1; pb=$(basename "$pg"); pt=$(title_of "$pb")
+	case "$(ted_kind)" in
+	pro) ;;
+	v2) show_error "Copying to the EverDrive needs a TED PRO" "The TED v2 can only be filled from a PC"; return ;;
+	*) show_error "No Turbo EverDrive in the slot" "Insert a TED PRO and try again"; return ;;
+	esac
+	rel=${pg#$GAMES/}; pd=$(dirname "$rel"); [ "$pd" = . ] && pd=""
+	cdir="ArchGX${pd:+/$pd}"
+	set -- "$pg"
+	case "$pb" in
+	*.[cC][uU][eE])
+		while IFS= read -r l; do
+			l=$(printf '%s' "$l" | tr -d '\r'); l=${l#"${l%%[! 	]*}"}
+			case "$l" in [Ff][Ii][Ll][Ee]\ *) ;; *) continue ;; esac
+			n=${l#* }; case "$n" in \"*) n=${n#\"}; n=${n%%\"*} ;; *) n=${n%% *} ;; esac
+			n=$(basename "$n"); [ -f "$(dirname "$pg")/$n" ] && set -- "$@" "$(dirname "$pg")/$n"
+		done < "$pg" ;;
+	*.[cC][cC][dD])
+		for x in img sub IMG SUB; do [ -f "${pg%.*}.$x" ] && set -- "$@" "${pg%.*}.$x"; done ;;
+	esac
+	log "everdrive: copy to the EverDrive $rel -> $cdir ($# files)"
+	rm -f $TMP/status.abort; : > $TMP/ted.out
+	status_show "Copying to the EverDrive" "$pt" "-" cancel
+	$GX_CART ted put "$cdir" "$@" > $TMP/ted.out 2>> "$LOG" & epid=$!
+	et0=$(cut -d. -f1 /proc/uptime)
+	while kill -0 $epid 2>/dev/null; do
+		sleep 0.3
+		if [ -f $TMP/status.abort ]; then
+			kill $epid 2>/dev/null; wait $epid
+			grep '^file ' $TMP/ted.out | while read -r _ rest; do $GX_CART ted rm "$cdir/${rest% *}" 2>> "$LOG"; done
+			rm -f $TMP/status.abort; log "everdrive: copy to the EverDrive cancelled"
+			status_show "Copy cancelled" "Nothing was left half-copied on the EverDrive" "" ""; sleep 2; status_close
+			return
+		fi
+		ph=$(grep -E '^(file|verify) ' $TMP/ted.out | tail -1 | cut -d' ' -f1)
+		set -- $(grep '^progress' $TMP/ted.out | tail -1)
+		[ -n "$5" ] && [ "$5" -gt 0 ] || continue
+		if [ "$ph" = verify ]; then status "Copying to the EverDrive" "$pt: checking the copy" "$3" cancel
+		else
+			el=$(( $(cut -d. -f1 /proc/uptime) - et0 )); sub="$pt: $(mb_text $4) of $(mb_text $5)"
+			[ "$4" -gt 0 ] && [ $el -ge 3 ] && { left=$(( el * ($5 - $4) / $4 )); sub="$sub  ·  $((left / 60)):$(printf %02d $((left % 60))) left"; }
+			status "Copying to the EverDrive" "$sub" "$3" cancel
+		fi
+	done
+	wait $epid; r=$?
+	grep -v '^progress' $TMP/ted.out >> "$LOG"
+	case $r in
+	0)  if grep -q '^ok ' $TMP/ted.out; then status_show "$pt is on the EverDrive" "$cdir" 100 ""
+	    else status_show "$pt is already on the EverDrive" "$cdir" 100 ""; fi
+	    log "everdrive: copied to the EverDrive"; sleep 2; status_close ;;
+	4)  show_error "Not enough space on the EverDrive" "Make room on its SD card and try again" ;;
+	5)  show_error "The copy on the EverDrive didn't match" "It was removed. Check the EverDrive's SD card and try again" ;;
+	*)  show_error "Copying to the EverDrive failed" "Re-insert the cart and try again" ;;
+	esac
+}
+
 # EverDrive tab actions: play, copy (one game), copydir (a whole folder)
 ed_action() {
 	ED_TAB=1
 	case "$2" in */*) ED_DIR=${2%/*} ;; *) ED_DIR="" ;; esac       # back to the same folder afterwards
 	ted_kind > /dev/null || { show_error "No Turbo EverDrive in the slot" "Insert it and try again"; return; }
 	case "$1" in
-	play|copy)
+	play|playnow|copy)
 		b=$(basename "$2"); dd=$(ed_dest "$2")
 		[ -n "$dd" ] || { show_error "ArchGX can't play this file" "$b"; return; }
 		case "$1:$b" in
-		play:*.[cC][uU][eE])                                   # CD game: instant play, else start while it copies
+		play:*.[cC][uU][eE])                                   # CD game: start while it copies (tested, the default)
+			ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
+			[ $r = 0 ] || ed_fail $r
+			return ;;
+		playnow:*.[cC][uU][eE])                                # "Play now (experimental)": instant play, else as above
 			ed_play_instant "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
 			[ $r = 9 ] && { ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?; }
 			[ $r = 0 ] || ed_fail $r
@@ -1041,7 +1137,7 @@ ed_action() {
 		ed_job "Copying $(title_of "$b")" "$2" "$dd"; r=$?
 		[ $r = 0 ] || { ed_fail $r; return; }
 		sync
-		if [ "$1" = play ]; then status_close; focus_game "$dd/$b"; run_game "$dd/$b"
+		if [ "$1" != copy ]; then status_close; focus_game "$dd/$b"; run_game "$dd/$b"
 		else status_show "$(title_of "$b") is in the library" "${dd#$GAMES/}" 100 ""; sleep 2; status_close; fi ;;
 	copydir)
 		ED_DIR=$(dirname "/$2"); ED_DIR=${ED_DIR#/}
@@ -1868,6 +1964,7 @@ while :; do
 	0:__READERFW__)   reader_fw_menu; fails=0 ;;
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
 	0:__ED__:*)       m=${choice#__ED__:}; ed_action "${m%%:*}" "${m#*:}"; fails=0 ;;
+	0:__TOED__:*)     ed_put "${choice#__TOED__:}"; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;
 	*)              fails=$((fails+1)); log "picker exited ($rc)"; ensure_display

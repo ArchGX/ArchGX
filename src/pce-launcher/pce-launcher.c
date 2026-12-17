@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta14"
+#define ARCHGX_VERSION "GP2.4-beta15"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -541,6 +541,24 @@ static void ed_build(void)          /* the tab's entries: folders, then games */
     }
 }
 static const char *ed_file(int i) { const char *p = games[i].path + 7; return strchr(p, ':') + 1; }   /* "__ED__:play:" path */
+/* the EverDrive game menu: labels and what each does (E_*) */
+enum { E_PLAY, E_PLAYNOW, E_COPY, E_COPYDIR, E_COPYTHIS, E_CANCEL };
+static int ed_opts(int i, const char **lab, int *act)
+{
+    int n = 0;
+    const char *f = ed_file(i), *x = strrchr(f, '.');
+    if (games[i].kind == K_DIR) {
+        lab[n] = "Copy the whole folder to library"; act[n++] = E_COPYTHIS;
+    } else {
+        int cue = games[i].kind == K_CD && games[i].check != C_OK && x && !strcasecmp(x, ".cue");
+        lab[n] = games[i].kind == K_CD && games[i].check != C_OK ? "Play (starts while it copies)" : "Play"; act[n++] = E_PLAY;
+        if (cue) { lab[n] = "Play now (experimental)"; act[n++] = E_PLAYNOW; }
+        lab[n] = "Copy to library"; act[n++] = E_COPY;
+        lab[n] = "Copy the whole folder"; act[n++] = E_COPYDIR;
+    }
+    lab[n] = "Cancel"; act[n++] = E_CANCEL;
+    return n;
+}
 
 static char usb_dev[32];    /* a USB stick's partition (sdb1...), "" if none */
 
@@ -925,8 +943,8 @@ static int move_game(int idx, const char *todir, char *newpath, size_t np)
     return 0;
 }
 
-enum { OP_RENAME, OP_SGX, OP_HUCARD, OP_BIOS, OP_DELETE, OP_CANCEL, OP_MOVE };
-static int game_ops(int idx, int ops[7], const char *names[7])
+enum { OP_RENAME, OP_SGX, OP_HUCARD, OP_BIOS, OP_DELETE, OP_CANCEL, OP_MOVE, OP_TOED };
+static int game_ops(int idx, int ops[8], const char *names[8])
 {
     int n = 0, kind = games[idx].kind;
     if (kind == K_DIR) {                         /* a folder of your own */
@@ -934,6 +952,9 @@ static int game_ops(int idx, int ops[7], const char *names[7])
         ops[n] = OP_DELETE; names[n++] = "Delete folder (when empty)";
         ops[n] = OP_CANCEL; names[n++] = "Cancel";
         return n;
+    }
+    if (ed_on() && !strcmp(getenv("PCE_LAUNCHER_ED"), "pro") && (kind == K_HUCARD || kind == K_SGX || kind == K_CD)) {
+        ops[n] = OP_TOED; names[n++] = "Copy to EverDrive";        /* TED PRO in the slot */
     }
     ops[n] = OP_RENAME; names[n++] = "Rename";
     if (games[idx].tab && (kind != K_CD || games[idx].infold)) { ops[n] = OP_MOVE; names[n++] = "Move to..."; }
@@ -1491,7 +1512,7 @@ static const char *kb_special[] = { "abc", "Space", "Del", "Clear", "Done", "Can
 
 enum { M_LIST, M_OPTIONS, M_DELETE, M_KEYBOARD, M_MESSAGE, M_PLAY, M_ABOUT, M_ASK, M_DEBUG, M_USB, M_MOVE, M_EDOPT };
 enum { KB_FOR_GAME, KB_FOR_FOLDER, KB_FOR_NEWFOLDER };   /* what the keyboard is naming */
-static const char *opnames[7];
+static const char *opnames[8];
 
 /* ------------------------------------------------------ in-game menu */
 /* pce-launcher --ingame <command-fifo> <card-save-base> [title]
@@ -3445,18 +3466,21 @@ int main(int argc, char **argv)
                     mode = M_OPTIONS; opt = 0;
                 }
             } else if (mode == M_EDOPT) {
-                int isdir = games[sel].kind == K_DIR, nit = isdir ? 2 : 4;
+                const char *lab[8]; int act[8], nit = ed_opts(sel, lab, act);
                 if (a == A_UP && opt > 0) opt--;
                 else if (a == A_DOWN && opt < nit - 1) opt++;
-                else if (a == A_BACK || a == A_SELECT || ((a == A_OK || a == A_RUN) && opt == nit - 1)) mode = M_LIST;
+                else if (a == A_BACK || a == A_SELECT || ((a == A_OK || a == A_RUN) && act[opt] == E_CANCEL)) mode = M_LIST;
                 else if (a == A_OK || a == A_RUN) {
                     FILE *f = fopen(argv[2], "w");
                     const char *p = ed_file(sel);
                     if (f) {
-                        if (isdir) fprintf(f, "__ED__:copydir:%s\n", p);
-                        else if (opt == 0) fprintf(f, "__ED__:play:%s\n", p);
-                        else if (opt == 1) fprintf(f, "__ED__:copy:%s\n", p);
-                        else fprintf(f, "__ED__:copydir:%s\n", ed_dir);
+                        switch (act[opt]) {
+                        case E_COPYTHIS: fprintf(f, "__ED__:copydir:%s\n", p); break;
+                        case E_PLAY:     fprintf(f, "__ED__:play:%s\n", p); break;
+                        case E_PLAYNOW:  fprintf(f, "__ED__:playnow:%s\n", p); break;
+                        case E_COPY:     fprintf(f, "__ED__:copy:%s\n", p); break;
+                        default:         fprintf(f, "__ED__:copydir:%s\n", ed_dir); break;
+                        }
                         fclose(f);
                     }
                     SDL_Log("exit: everdrive option %d on %s", opt, p);
@@ -3531,14 +3555,19 @@ int main(int argc, char **argv)
                     }
                 }
             } else if (mode == M_OPTIONS) {
-                int ops[7], nops = game_ops(sel, ops, (const char **)opnames);
+                int ops[8], nops = game_ops(sel, ops, (const char **)opnames);
                 if (a == A_UP && opt > 0) opt--;
                 else if (a == A_DOWN && opt < nops - 1) opt++;
                 else if (a == A_BACK || a == A_SELECT || ((a == A_OK || a == A_RUN) && ops[opt] == OP_CANCEL)) mode = M_LIST;
                 else if (a == A_OK || a == A_RUN) {
                     char lab[NAME_MAX_LEN * 2], np[1024], bn[64];
                     snprintf(lab, sizeof lab, "%s", games[sel].label);
-                    if (ops[opt] == OP_MOVE) {
+                    if (ops[opt] == OP_TOED) {
+                        FILE *f = fopen(argv[2], "w");
+                        if (f) { fprintf(f, "__TOED__:%s\n", games[sel].path); fclose(f); }
+                        SDL_Log("exit: copy to the EverDrive: %s", games[sel].path);
+                        _exit(0);
+                    } else if (ops[opt] == OP_MOVE) {
                         build_dests(sel); mode = M_MOVE; opt = 0;
                     } else if (ops[opt] == OP_RENAME) {
                         mode = M_KEYBOARD; kb_r = 0; kb_c = 0; kb_lower = 0;
@@ -3852,16 +3881,14 @@ int main(int argc, char **argv)
             }
         }
         if (mode == M_EDOPT) {
-            static const char *fi[] = { "Play", "Copy to library", "Copy the whole folder", "Cancel" }, *di[] = { "Copy the whole folder to library", "Cancel" };
-            const char *fi0 = games[sel].kind == K_CD && games[sel].check != C_OK ? "Play (starts while it copies)" : "Play";
-            int isdir = games[sel].kind == K_DIR, nit = isdir ? 2 : 4;
+            const char *lab[8]; int act[8], nit = ed_opts(sel, lab, act);
             int pw = W * 50 / 100, ph = row_h * (nit + 2), px, py;
             panel(pw, ph, &px, &py);
             text(f_hint, games[sel].label, dim, px + pw / 2, py + row_h / 3, 1);
             for (i = 0; i < nit; i++) {
                 int y = py + row_h * (i + 1) + row_h / 4;
                 if (i == opt) fill(px + W / 60, y, pw - W / 30, row_h - 6, 255, 255, 255, 40);
-                text(f_item, isdir ? di[i] : i == 0 ? fi0 : fi[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
+                text(f_item, lab[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
             }
         }
         if (mode == M_USB) {
@@ -3886,7 +3913,7 @@ int main(int argc, char **argv)
                 text(f_item, items[i], white, px + pw / 2, y + (row_h - 6 - TTF_FontHeight(f_item)) / 2, 1);
             }
         } else if (mode == M_OPTIONS) {
-            int ops[7], nops = game_ops(sel, ops, (const char **)opnames);
+            int ops[8], nops = game_ops(sel, ops, (const char **)opnames);
             int pw = W * 46 / 100, ph = row_h * (nops + 2), px, py;
             panel(pw, ph, &px, &py);
             text(f_hint, games[sel].label, dim, px + pw / 2, py + row_h / 3, 1);

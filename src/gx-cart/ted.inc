@@ -556,6 +556,131 @@ static int ted_session(void)
 static const char *base_of(const char *p) { const char *s = strrchr(p, '/'), *b = strrchr(p, '\\'); if (b > s) s = b; return s ? s + 1 : p; }
 static int ends_with(const char *s, const char *ext) { size_t a = strlen(s), b = strlen(ext); return a >= b && !strcasecmp(s + a - b, ext); }
 
+/* -------- copy to the EverDrive (TED PRO only: its MCU runs the SD card's file system)
+ * gx-cart ted put <folder on the cart> <file>...   gx-cart ted rm <path on the cart>
+ * Each file: folders made as needed (DIR_MK, "exists" is fine), skipped if the cart already has it at
+ * the same size ("have"), else opened with create-always and written with FWR: the MCU sends one ack
+ * byte before every 1 KB block, so its 2 KB FIFO can't overflow (as Krikzz's own driver does it).
+ * Then it is read back with our normal read path and the CRC compared.
+ * Output: "total <bytes> <files>", "file <name> <size>", "progress write <pct> <done> <total>",
+ * "verify <name>", "progress copy ..." (the read-back), "ok <name> <crc>" / "have <name>".
+ * Exit 0; 4 the EverDrive's SD card is full ("nospace"); 5 read-back differs; 1 other errors.
+ * A file that fails is deleted from the cart. */
+#define PUT_PIECE (256u * 1024)                           /* bytes per FWR command */
+static int pro_mkdirs(const char *dir)
+{
+    char p[600], *q;
+    int e;
+    snprintf(p, sizeof p, "%s", dir);
+    for (q = p; ; q++) {
+        if (*q == '/' || !*q) {
+            char c = *q;
+            uint8_t a[620];
+            *q = 0;
+            if (*p) {
+                if (pro_cmd(0xD2, a, put_str(a, p))) return -1;
+                e = pro_check(10);
+                if (e && e != 8) { fprintf(stderr, "gx-cart: can't make folder %s on the EverDrive (error %d)\n", p, e); return -1; }
+            }
+            *q = c;
+            if (!c) break;
+        }
+    }
+    return 0;
+}
+static int pro_rm(const char *path)
+{
+    uint8_t a[620];
+    while (*path == '/') path++;
+    if (pro_cmd(0xD3, a, put_str(a, path))) return -1;
+    return pro_check(10);
+}
+static int pro_put(const char *src, const char *dst, uint64_t *done, uint64_t total, uint32_t *crc_out)
+{
+    static uint8_t buf[PUT_PIECE];
+    uint8_t a[620];
+    uint32_t c = 0xFFFFFFFFu;
+    uint64_t size, sent = 0;
+    struct stat st;
+    FILE *f;
+    int e = 0, full = 0, pct = -1;
+    double lt = 0;
+    if (stat(src, &st) || !(f = fopen(src, "rb"))) { perror(src); return 1; }
+    size = (uint64_t)st.st_size;
+    if (size > 0xFFFFFFFFull) { fprintf(stderr, "gx-cart: %s is too big for the EverDrive\n", src); fclose(f); return 1; }
+    a[0] = 0x0A;                                          /* FA_WRITE | FA_CREATE_ALWAYS */
+    if (pro_cmd(0xC9, a, 1 + put_str(a + 1, dst)) || (e = pro_check(15))) {
+        fprintf(stderr, "gx-cart: can't create %s on the EverDrive (error %d)\n", dst, e); fclose(f); return e == 7 ? 4 : 1;
+    }
+    while (sent < size) {
+        uint32_t piece = size - sent > PUT_PIECE ? PUT_PIECE : (uint32_t)(size - sent), o;
+        uint8_t l4[4] = { piece, piece >> 8, piece >> 16, piece >> 24 };
+        if (fread(buf, 1, piece, f) != piece) { perror(src); goto fail; }
+        if (pro_cmd(0xCC, l4, 4)) goto fail;
+        for (o = 0; o < piece; o += 1024) {
+            uint32_t k = piece - o > 1024 ? 1024 : piece - o, i;
+            uint8_t r;
+            if (pro_rx(&r, 1, 10) != 1) { fprintf(stderr, "gx-cart: EverDrive stopped answering while writing %s\n", dst); goto fail; }
+            if (r) { fprintf(stderr, "gx-cart: EverDrive write error %d on %s\n", r, dst); full = r == 7; goto fail; }
+            if (pro_send(buf + o, (int)k)) goto fail;
+            for (i = 0; i < k; i++) c = crc_tab[(c ^ buf[o + i]) & 0xFF] ^ (c >> 8);
+        }
+        if ((e = pro_check(15))) { fprintf(stderr, "gx-cart: EverDrive write of %s ended with error %d\n", dst, e); full = e == 7; goto fail; }
+        sent += piece; *done += piece;
+        {   int p = total ? (int)(*done * 100 / total) : 100;
+            if (p != pct || now_s() - lt > 1) { printf("progress write %d %llu %llu\n", p, (unsigned long long)*done, (unsigned long long)total); fflush(stdout); pct = p; lt = now_s(); } }
+    }
+    fclose(f);
+    pro_cmd(0xCE, NULL, 0);
+    if ((e = pro_check(15))) { fprintf(stderr, "gx-cart: closing %s on the EverDrive failed (error %d)\n", dst, e); pro_rm(dst); return e == 7 ? 4 : 1; }
+    *crc_out = ~c;
+    return 0;
+fail:
+    fclose(f);
+    pro_drain(300);
+    pro_cmd(0xCE, NULL, 0); pro_check(15);
+    pro_rm(dst);
+    return full ? 4 : 1;
+}
+static int ted_put(int nf, char **files, const char *dir)
+{
+    uint64_t total = 0, done = 0;
+    int k, rc;
+    char d[600];
+    struct stat st;
+    if (ted_kind != 1) { fprintf(stderr, "gx-cart: copying to the EverDrive needs a TED PRO\n"); return 3; }
+    snprintf(d, sizeof d, "%s", dir);
+    while (*d && d[strlen(d) - 1] == '/') d[strlen(d) - 1] = 0;
+    { char *s = d; while (*s == '/') s++; memmove(d, s, strlen(s) + 1); }
+    for (k = 0; k < nf; k++) { if (stat(files[k], &st)) { perror(files[k]); return 1; } total += (uint64_t)st.st_size; }
+    printf("total %llu %d\n", (unsigned long long)total, nf); fflush(stdout);
+    if (pro_mkdirs(d)) return 1;
+    for (k = 0; k < nf; k++) {
+        char dst[900];
+        uint32_t have, crc = 0, back = 0; int isd;
+        uint64_t vd = 0;
+        FILE *nul;
+        snprintf(dst, sizeof dst, "%s%s%s", d, *d ? "/" : "", base_of(files[k]));
+        stat(files[k], &st);
+        if (!pro_info(dst, &have, &isd) && !isd && have == (uint64_t)st.st_size) {
+            printf("have %s\n", base_of(files[k])); done += have; fflush(stdout); continue;
+        }
+        printf("file %s %llu\n", base_of(files[k]), (unsigned long long)st.st_size); fflush(stdout);
+        if ((rc = pro_put(files[k], dst, &done, total, &crc))) { if (rc == 4) { printf("nospace\n"); fflush(stdout); } return rc; }
+        printf("verify %s\n", base_of(files[k])); fflush(stdout);
+        if (!(nul = fopen("/dev/null", "wb"))) return 1;
+        rc = t_get(dst, nul, 0, &vd, (uint64_t)st.st_size, &back);
+        fclose(nul);
+        if (rc || back != crc) {
+            fprintf(stderr, "gx-cart: %s on the EverDrive doesn't match (wrote %08x, read %08x)\n", dst, crc, back);
+            pro_rm(dst);
+            return rc ? 1 : 5;
+        }
+        printf("ok %s %08x\n", base_of(files[k]), crc); fflush(stdout);
+    }
+    return 0;
+}
+
 #include "edfs.inc"
 
 static int ted_main(int argc, char **argv)
@@ -584,6 +709,12 @@ static int ted_main(int argc, char **argv)
             else printf("f %u %s\n", v[i].size, v[i].name);
         }
         return 0;
+    }
+    if (!strcmp(sub, "put") && argc > 4) return ted_put(argc - 4, argv + 4, argv[3]);
+    if (!strcmp(sub, "rm") && argc > 3) {
+        if (ted_kind != 1) return 3;
+        rc = pro_rm(argv[3]);
+        return rc == 0 || rc == 4 ? 0 : 1;                   /* 4: not there, nothing to remove */
     }
     if (!strcmp(sub, "get") && argc > 4) {
         uint32_t size, crc; int isdir; uint64_t done = 0;

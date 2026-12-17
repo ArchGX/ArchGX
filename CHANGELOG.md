@@ -1,5 +1,13 @@
 # Changelog
 
+## GP2.4-beta15: play-while-copying default, Copy to EverDrive
+
+- EverDrive CD games: Play = play-while-copying again (beta11). Instant play, reworked (worker thread, stream-ahead, head start), is "Play now (experimental)".
+- `pace:` line in `gx-start.log` after every game (real speed vs full speed).
+- Copy to EverDrive (TED PRO): game options in the library tabs copy a game into `ArchGX/<folder>` on the EverDrive's SD card, read back and CRC-checked.
+- Empty cart slot: a busy reader unmount is detached (`umount -l`) instead of leaving the next mount failing every 3 s; what kept it busy is logged once.
+- Needs GX Reader firmware 1.4.2.
+
 ## GP2.4-beta14: EverDrive instant play
 
 - CD games on a Turbo EverDrive start within seconds: `gx-cart ted mount` serves the game from the cart through FUSE while it copies into the library in the background. If the mount doesn't work, the console falls back to play-while-copying (beta11).
