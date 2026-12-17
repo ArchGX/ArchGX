@@ -556,6 +556,8 @@ static int ted_session(void)
 static const char *base_of(const char *p) { const char *s = strrchr(p, '/'), *b = strrchr(p, '\\'); if (b > s) s = b; return s ? s + 1 : p; }
 static int ends_with(const char *s, const char *ext) { size_t a = strlen(s), b = strlen(ext); return a >= b && !strcasecmp(s + a - b, ext); }
 
+#include "edfs.inc"
+
 static int ted_main(int argc, char **argv)
 {
     const char *sub = argc > 2 ? argv[2] : "";
@@ -716,6 +718,7 @@ static int ted_main(int argc, char **argv)
         printf("ok %s\n", names[0]);
         return 0;
     }
+    if (!strcmp(sub, "mount") && argc > 5) return fb_mount(argv[3], argv[4], argv[5]);   /* instant play (edfs.inc) */
     if (!strcmp(sub, "speed") && argc > 3) {
         uint32_t size; int isdir; uint64_t done = 0, n;
         FILE *f = fopen("/dev/null", "wb");
@@ -728,6 +731,6 @@ static int ted_main(int argc, char **argv)
                n / 1024.0 / (now_s() - t0), (unsigned long long)n);
         return 0;
     }
-    fprintf(stderr, "usage: gx-cart ted detect|ls <dir>|get <path> <out>|getset <path> <dir> [--early]|speed <path>\n");
+    fprintf(stderr, "usage: gx-cart ted detect|ls <dir>|get <path> <out>|getset <path> <dir> [--early]|mount <cue> <dir> <mnt>|speed <path>\n");
     return 1;
 }
