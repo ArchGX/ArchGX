@@ -1,5 +1,10 @@
 # Changelog
 
+## GP2.4-beta13: reader update fix, rewind switch
+
+- Reader firmware updates no longer show "The reader couldn't be updated" when the board did restart into its update mode (the restart command can report an error as the board resets). The updater now waits for the update drive and only reports a failure if it never appears. The restart command's result is logged.
+- Options > Rewind snapshots (on by default). Turning it off stops the snapshot (game state + picture) taken every 10 seconds, to test whether it causes small regular hitches. Rewind then has nothing to go back to.
+
 ## GP2.4-beta12: GX Reader firmware updates from the console
 
 - Everything in beta11.

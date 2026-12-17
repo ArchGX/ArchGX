@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta12"
+#define ARCHGX_VERSION "GP2.4-beta13"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -1561,12 +1561,12 @@ static int ig_wait_file(const char *p, Uint32 timeout_ms)
 
 /* ---- settings ---- */
 #define NFILTERS 3                             /* Off, Scanlines, Composite TV */
-enum { OPT_ASPECT, OPT_FILTER, OPT_SMOOTH, OPT_PALETTE, OPT_VOLUME, OPT_FLICKER, OPT_TURBO1, OPT_TURBO2, OPT_N };
+enum { OPT_ASPECT, OPT_FILTER, OPT_SMOOTH, OPT_PALETTE, OPT_VOLUME, OPT_FLICKER, OPT_TURBO1, OPT_TURBO2, OPT_REWIND, OPT_N };
 static const char *opt_label[OPT_N] = { "Aspect ratio", "Screen filter", "Smoothing", "Composite colours", "Volume",
-                                         "Reduce flicker", "Turbo I", "Turbo II" };
-static const char *opt_key[OPT_N] = { "aspect", "filter", "smooth", "palette", "volume", "flicker", "turbo1", "turbo2" };
-static const int opt_max[OPT_N] = { 1, NFILTERS - 1, 1, 1, 10, 1, 1, 1 };
-static int opt_val[OPT_N] = { 0, 0, 0, 0, 10, 0, 0, 0 };
+                                         "Reduce flicker", "Turbo I", "Turbo II", "Rewind snapshots" };
+static const char *opt_key[OPT_N] = { "aspect", "filter", "smooth", "palette", "volume", "flicker", "turbo1", "turbo2", "rewind" };
+static const int opt_max[OPT_N] = { 1, NFILTERS - 1, 1, 1, 10, 1, 1, 1, 1 };
+static int opt_val[OPT_N] = { 0, 0, 0, 0, 10, 0, 0, 0, 1 };   /* rewind snapshots on, as before (beta13 switch: stutter test) */
 static int opt_switch = -1;                    /* switch position when last seen */
 static char opt_order[256];                    /* controller order: "vid:pid:n,..." (empty = USB pads first) */
 static int opt_dirty;                          /* changed in Options, not yet applied */
@@ -1728,6 +1728,7 @@ static void rw_tick(void)
 {
     char s0[600], p0[600], d[256];
     Uint32 now = SDL_GetTicks();
+    if (!opt_val[OPT_REWIND]) return;          /* Options > Rewind snapshots off: no state + picture every 10 s */
     snprintf(s0, sizeof s0, "%s.state", ig_tmpbase);
     snprintf(p0, sizeof p0, "%s.state.png", ig_tmpbase);
     if (!rw_pending && now >= rw_due) {
@@ -1904,7 +1905,8 @@ static void ig_draw(int mode, int sel, int tmode, int tsel, int cwhat, int csel,
         text(f_item, head, accent, W / 2, py + H / 30, 1);
         first = tsel < NSLOTS ? 0 : tsel - NSLOTS + 1;
         if (ntiles == 0)
-            text(f_hint, "No snapshots yet: one is taken every 10 seconds while you play.", dim, W / 2, py + ph / 2, 1);
+            text(f_hint, opt_val[OPT_REWIND] ? "No snapshots yet: one is taken every 10 seconds while you play."
+                                             : "Rewind snapshots are off (Options).", dim, W / 2, py + ph / 2, 1);
         for (i = 0; i < NSLOTS && first + i < ntiles; i++) {
             Tile *t = &tiles[first + i];
             int x = px + gap + i * (tw + gap), y = py + H * 12 / 100, b = H / 120 + 2;

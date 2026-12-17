@@ -124,7 +124,10 @@ flash_loader() {
 		p=$(loader_disk "$port"); [ -n "$p" ] && { [ -b "$DEV/$p" ] || [ -n "$GXRU_TEST" ]; } && break
 		p=""; nap; t=$((t + 1))
 	done
-	[ -n "$p" ] || fail "the board's update drive didn't appear"
+	if [ -z "$p" ]; then
+		[ "${BOOTSEL_RC:-0}" != 0 ] && [ -n "$(usb_find 2e25 988c)" ] && fail "the board didn't accept the update command"
+		fail "the board's update drive didn't appear"
+	fi
 	say "step 45 Copying $nm to the board. Don't switch off"
 	mkdir -p "$MNT"; umount "$MNT" 2>/dev/null
 	mount -t vfat -o rw,sync "$DEV/$p" "$MNT" 2>>"$RLOG" || fail "couldn't open the board's update drive ($p)"
@@ -210,7 +213,11 @@ fi
 say "updating Rev $want board at USB $port: $have -> $v ($(basename "$f"), $(stat -c %s "$f") bytes)"
 cp "$f" /tmp/.gxru.uf2 || fail "couldn't read $(basename "$f")"     # the SD card stays free while the board restarts
 say "step 10 Restarting the board in update mode"
-$GX_CART bootsel || fail "the board didn't accept the update command"
+# The board restarts 50 ms after taking the command, so the USB transfer can
+# report an error even when it worked (seen on hardware, beta12). Log it and
+# let the update drive decide: only if no drive appears was it refused.
+out=$($GX_CART bootsel 2>&1); BOOTSEL_RC=$?
+say "bootsel: exit $BOOTSEL_RC${out:+ ($out)}"
 trap 'rm -f /tmp/.gxru.uf2' EXIT
 flash_loader /tmp/.gxru.uf2 "$port" "$(basename "$f")"
 now=$(field fw "$info")
