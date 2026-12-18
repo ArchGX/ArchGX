@@ -102,6 +102,13 @@ usb_find() {
 		[ "$(cat "$d/idVendor" 2>/dev/null)" = "$1" ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = "$2" ] && { basename "$d"; return; }
 	done
 }
+# true when USB device $1 is the RP2350 loader (2e8a:000f). Right after the
+# restart command the reader (2e25:988c, which has its own cart drive) can
+# still be on that port for a second or two: never take its drive
+is_loader() {
+	[ "$(cat "$SYS/bus/usb/devices/$1/idVendor" 2>/dev/null)" = 2e8a ] &&
+	[ "$(cat "$SYS/bus/usb/devices/$1/idProduct" 2>/dev/null)" = 000f ]
+}
 # block device (sdX1 or sdX) of the loader's drive on USB device $1
 loader_disk() {
 	d=$SYS/bus/usb/devices/$1
@@ -120,8 +127,10 @@ flash_loader() {
 	f=$1; port=$2; nm=${3:-$(basename "$1")}
 	say "step 30 Waiting for the board's update drive"
 	t=0; p=""
-	while [ $t -lt 20 ]; do
-		p=$(loader_disk "$port"); [ -n "$p" ] && { [ -b "$DEV/$p" ] || [ -n "$GXRU_TEST" ]; } && break
+	while [ $t -lt 30 ]; do
+		if is_loader "$port"; then
+			p=$(loader_disk "$port"); [ -n "$p" ] && { [ -b "$DEV/$p" ] || [ -n "$GXRU_TEST" ]; } && break
+		fi
 		p=""; nap; t=$((t + 1))
 	done
 	if [ -z "$p" ]; then

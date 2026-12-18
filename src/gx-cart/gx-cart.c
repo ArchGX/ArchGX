@@ -11,6 +11,7 @@
  *   gx-cart erase                erase the whole flash chip, then refresh
  *   gx-cart refresh              make the reader re-read the cart
  *   gx-cart ted ...              Turbo EverDrive (GX Reader firmware 1.3+): see ted.inc
+ *   gx-cart icflash ...          IncognitoChip USB Flash HuCard on a console USB port: see icflash.inc
  *
  * Progress lines on stdout for the UI: "progress <stage> <percent>"
  * (stage = erase, write, verify, read). Exit 0 ok, 1 error, 2 no GX board,
@@ -26,6 +27,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <time.h>
 #include <libusb-1.0/libusb.h>
 
 enum { C_INFO = 1, C_SET_ADDR, C_READ, C_READ_RAW, C_WRITE_RAW, C_FLASH_ID, C_ERASE_SECT,
@@ -128,6 +132,7 @@ static size_t cart_image(const uint8_t *rom, size_t n, uint8_t *img, size_t chip
 }
 
 #include "ted.inc"
+#include "icflash.inc"
 
 static int flash_id(uint8_t *mfr, uint8_t *dev, uint32_t *size, int *wiring)
 {
@@ -146,7 +151,8 @@ int main(int argc, char **argv)
 
     crc_init();
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (!*cmd) { fprintf(stderr, "usage: gx-cart info|id|dump <out>|write <rom>|verify <rom>|erase|refresh|bootsel|ted ...\n"); return 1; }
+    if (!*cmd) { fprintf(stderr, "usage: gx-cart info|id|dump <out>|write <rom>|verify <rom>|erase|refresh|bootsel|ted ...|icflash ...\n"); return 1; }
+    if (!strcmp(cmd, "icflash")) return ic_main(argc, argv);   /* no GX Reader board needed */
     if (open_board()) { fprintf(stderr, "gx-cart: no GX Reader board (stock reader or not connected)\n"); return 2; }
     cin(C_INFO, info, 32);
     proto = info[4];

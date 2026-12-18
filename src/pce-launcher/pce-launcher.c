@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta17"
+#define ARCHGX_VERSION "GP2.4-beta18"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -568,6 +568,7 @@ static int ed_opts(int i, const char **lab, int *act)
 }
 
 static char usb_dev[32];    /* a USB stick's partition (sdb1...), "" if none */
+static int ic_present;      /* IncognitoChip USB Flash HuCard (FTDI 0403:6001) on a USB port */
 
 static void scan_library(void)
 {
@@ -632,12 +633,13 @@ static void scan_library(void)
         nreal = ngames - npin;
         return;
     }
-    np = (usb_dev[0] != 0) + (cd_present != 0) + (getenv("PCE_LAUNCHER_CART") != NULL);
+    np = (usb_dev[0] != 0) + (cd_present != 0) + (getenv("PCE_LAUNCHER_CART") != NULL) + (ic_present != 0);
     memmove(games + np, games, sizeof(Game) * ngames);
     k = ngames; ngames = 0;
     if (getenv("PCE_LAUNCHER_CART")) special("__CART__", "Play the HuCard in the slot");
     if (cd_present) special("__RIPCD__", "Play the CD in the drive");
     if (usb_dev[0]) special("__USB__", "USB stick: import or export games");
+    if (ic_present) special("__ICFLASH__", "USB Flash HuCard: write a game");
     npin = ngames; ngames = npin + k;
 }
 
@@ -2351,6 +2353,30 @@ static int hw_scan(void)
     return fl;
 }
 
+/* the USB Flash HuCard plugged in or out: returns 1 when that changed */
+static int ic_check(void)
+{
+    const char *root = getenv("PCE_LAUNCHER_USB") ? getenv("PCE_LAUNCHER_USB") : "/sys/bus/usb/devices";   /* test hook */
+    DIR *d = opendir(root);
+    struct dirent *e;
+    char p[300];
+    int now = 0;
+    if (d) {
+        while (!now && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s/idVendor", root, e->d_name);
+            if (read_hex(p) != 0x0403) continue;
+            snprintf(p, sizeof p, "%s/%s/idProduct", root, e->d_name);
+            now = read_hex(p) == 0x6001;
+        }
+        closedir(d);
+    }
+    if (now == ic_present) return 0;
+    ic_present = now;
+    SDL_Log("usb flash hucard: %s", now ? "connected" : "removed");
+    return 1;
+}
+
 /* returns 1 when the result changed (the screen needs a redraw) */
 static int hw_check(void)
 {
@@ -3294,6 +3320,7 @@ int main(int argc, char **argv)
 
     cd_check();
     usb_check();
+    ic_check();                                  /* already there: listed, not announced */
     if (getenv("PCE_LAUNCHER_ASK")) cur_tab = tab_for_path(getenv("PCE_LAUNCHER_ASK"));
     if (getenv("PCE_LAUNCHER_FLASHTAB") && flash_on()) cur_tab = T_FLASH;
     else if (getenv("PCE_LAUNCHER_EDTAB") && ed_on()) {
@@ -3691,7 +3718,14 @@ int main(int argc, char **argv)
             if (now >= hw_next) {
                 hw_next = now + 2000;
                 if (hw_check()) dirty = 1;
-                if (cd_check() | usb_check()) {  /* disc or USB stick in or out: list it */
+                int icc = ic_check();
+                if (icc && ic_present && mode == M_LIST && !shot) {   /* USB Flash HuCard plugged in: offer to write it */
+                    FILE *f = fopen(argv[2], "w");
+                    if (f) { fprintf(f, "__ICFLASH__:new\n"); fclose(f); }
+                    SDL_Log("exit: usb flash hucard plugged in");
+                    _exit(0);
+                }
+                if (cd_check() | usb_check() | icc) {  /* disc, USB stick or flash card in or out: list it */
                     char keep[1024];
                     snprintf(keep, sizeof keep, "%s", sel < ngames ? games[sel].path : "");
                     scan_library();
@@ -3855,6 +3889,7 @@ int main(int argc, char **argv)
         else text(f_hint, !REAL(sel) ? (!strcmp(games[sel].path, "__CART__") ? "I / RUN  Play the HuCard that is in the slot"
                                    : !strcmp(games[sel].path, "__RIPCD__") ? "I / RUN  Copy the CD to the SD card (first time only) and play it"
                                    : !strcmp(games[sel].path, "__USB__") ? "I / RUN  Copy games and saves from or to the USB stick"
+                                   : !strcmp(games[sel].path, "__ICFLASH__") ? "I / RUN  Write a game from the library to the USB Flash HuCard"
                                    : !strcmp(games[sel].path, "__PADTEST__") ? "I / RUN  Check that every button works"
                                    : !strcmp(games[sel].path, "__NETWORK__") ? "I / RUN  WiFi (USB adapter) and remote access over SSH"
                                    : !strcmp(games[sel].path, "__ABOUT__") ? "I / RUN  Version and card space"

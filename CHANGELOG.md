@@ -1,5 +1,12 @@
 # Changelog
 
+## GP2.4-beta18: USB Flash HuCard, reader update fix, EverDrive fixes
+
+- USB Flash HuCard (IncognitoChip V3.0-C, FTDI 0403:6001): plug it into a console USB port to write a game from the library (1 MB max, about a minute), with an optional check through the cart slot. "Write it for a Japanese PC Engine" inverts the data bits. Works without the GX Reader board (`gx-cart icflash`).
+- Reader firmware update: waits until the board's RP2350 loader (2e8a:000f) is on its USB port before using its drive, so the reader's own cart drive is never taken for it (the false "couldn't be updated" seen since beta12).
+- RetroArch `video_refresh_rate = 60.0` (the HDMI output's real rate; the stock config said 59.94).
+- EverDrive (merged from `gp2.4-flash` `565163a`): the in-game menu always starts, even when a game is slow to show a picture; unfinished copies are removed at start-up; Play now holds the library copy while the game reads; games in the EverDrive's `ArchGX` folder play/copy as their library copy.
+
 ## GP2.4-beta17: smoother picture and sound
 
 - RetroArch audio sync on (the stock config had it off): the game is paced by the audio output.

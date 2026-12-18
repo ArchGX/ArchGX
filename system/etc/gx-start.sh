@@ -791,6 +791,67 @@ flash_action() {
 	esac
 }
 
+# ------------------------------------------------------- USB Flash HuCard (GP2.4-beta18)
+# IncognitoChip's "Flash HuCard V3.0-C" (FTDI 0403:6001 + its own MCU, 1 MB
+# M29F800 flash), plugged into a console USB port by its USB-C cable: written
+# by gx-cart icflash, on any RetroN GX (no GX Reader board needed). The card
+# can't be read back over USB, so the check reads it through the cart slot.
+# The picker leaves with "__ICFLASH__:new" when the card is plugged in, and
+# "__ICFLASH__" from the library's "USB Flash HuCard" entry.
+ic_write() {
+	rm -f $TMP/pick
+	PCE_LAUNCHER_MAXSIZE=1048576 /usr/bin/pce-launcher --pick write "$GAMES" $TMP/pick >> $LOGD/launcher.log 2>&1
+	rom=$(head -1 $TMP/pick 2>/dev/null)
+	[ -f "$rom" ] || return 1
+	name=$(title_of "$rom")
+	case "$(ask "Write $name to the USB Flash HuCard?" "Everything on the card is replaced. Takes about a minute" "!Write it" "Write it for a Japanese PC Engine" "Cancel")" in
+	1) inv="" ;;
+	2) inv=--invert ;;
+	*) return 1 ;;
+	esac
+	flash_job "Writing $name" "Don't unplug the card" icflash write $inv "$rom"; rc=$?
+	if [ $rc != 0 ]; then
+		log "icflash: write failed ($rc)"
+		if [ $rc = 2 ]; then show_error "The USB Flash HuCard isn't connected" "Plug it in again and retry"
+		elif [ $rc = 4 ]; then show_error "$name is too big" "The card holds games up to 1 MB"
+		else show_error "Writing the card failed" "Unplug it, plug it in again and retry"; fi
+		return 1
+	fi
+	set -- $(grep '^rom crc' $TMP/gxc.out | head -1)
+	ic_crc=$3; ic_size=$5
+	log "icflash: wrote $(basename "$rom")${inv:+ (bits inverted)} (crc32 $ic_crc, $ic_size bytes)"
+	status_close
+	[ "$(ask "$name is on the card" "Unplug the USB cable and put the card in the HuCard slot to check it" "Check it in the slot" "Done")" = 1 ] || return 0
+	ic_check "$name"
+}
+
+# wait for the card in the slot, read it as usual and compare with the game
+ic_check() {
+	status_show "Put the card in the HuCard slot" "Unplug its USB cable first" "-" cancel
+	t=0
+	while [ ! -f "$CART_FILE" ] && [ $t -lt 240 ]; do
+		[ -f $TMP/status.abort ] && { rm -f $TMP/status.abort; status_close; return; }
+		sleep 0.5; t=$((t + 1))
+	done
+	[ -f "$CART_FILE" ] || { show_error "No card in the slot" "Check it later by playing it from the slot"; return; }
+	status "Reading the card..." "" "-" ""
+	cart_ready 30 && copy_dump "$CART_FILE" $TMP/raw.pce "Reading the card..." ||
+		{ show_error "Could not read the card" "Clean its contacts and try again"; return; }
+	normalize
+	got=$(crc32_of $TMP/cart.pce)
+	sz=$(stat -c %s $TMP/cart.pce)
+	if [ "$got" != "$ic_crc" ] && [ "$sz" -gt "$ic_size" ]; then
+		head -c "$ic_size" $TMP/cart.pce > $TMP/icpfx; got=$(crc32_of $TMP/icpfx); rm -f $TMP/icpfx
+	fi
+	if [ "$got" = "$ic_crc" ]; then
+		log "icflash: slot check ok (crc32 $got${tg16:+, bit-swapped})"
+		status_show "The card matches $1" "Play it from the HuCard slot" 100 ""; sleep 3; status_close
+	else
+		log "icflash: slot check MISMATCH (card crc32 $got, $sz bytes; game crc32 $ic_crc)"
+		show_error "The card doesn't match $1" "Write it again; if it keeps failing, send the logs"
+	fi
+}
+
 # ------------------------------------------------------- Turbo EverDrive
 # Works with Turbo EverDrive PRO / CORE and v2, on the GX Reader board with
 # firmware 1.3 or later only (gx-cart reads the EverDrive's SD card through
@@ -1990,6 +2051,9 @@ while :; do
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
 	0:__ED__:*)       m=${choice#__ED__:}; ed_action "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:__TOED__:*)     ed_put "${choice#__TOED__:}"; fails=0 ;;
+	0:__ICFLASH__:new) log "icflash: USB Flash HuCard plugged in"
+	                  [ "$(ask "USB Flash HuCard connected" "1 MB card. Writing erases it first" "Write a game" "Not now")" = 1 ] && ic_write; fails=0 ;;
+	0:__ICFLASH__)    ic_write; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;
 	*)              fails=$((fails+1)); log "picker exited ($rc)"; ensure_display
