@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta20: update from a USB stick on plug-in, faster USB Flash HuCard
+
+- Plug in a USB stick with an update file (`archgx-<version>.gxu` at its top level, in `ArchGX/` or `ArchGX/updates/`): the console offers it at once (Install now / Later). Reader firmware files on the stick are copied and offered too.
+- USB Flash HuCard: sends each packet no faster than the card's USB chip can pass it on (no USB NAK delays), and checks the chip's latency timer; both logged. Expected: about 1 minute per game, like IncognitoChip's Windows tool (beta19: 4 minutes).
+- RetroArch refresh rate set explicitly to 60.00 Hz (measured on the console). Settings in `gx-retroarch.cfg` are now always explicit: RetroArch saves its config, so a removed line would keep the old value.
+
 ## GP2.4-beta19: back to the beta17 timing, safer USB Flash HuCard
 
 - RetroArch refresh rate back to the stock 59.94 (beta18's 60.00 made games feel a little fast and the controller sluggish).

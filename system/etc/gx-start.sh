@@ -843,7 +843,7 @@ ic_write() {
 	fi
 	set -- $(grep '^rom crc' $TMP/gxc.out | head -1)
 	ic_crc=$3; ic_size=$5
-	grep '^time ' $TMP/gxc.out | head -1 | sed 's/^/icflash: /' | while read -r l; do log "$l"; done
+	grep -e '^ftdi ' -e '^time ' $TMP/gxc.out | head -2 | sed 's/^/icflash: /' | while read -r l; do log "$l"; done
 	log "icflash: wrote $(basename "$rom")${inv:+ (bits inverted)} (crc32 $ic_crc, $ic_size bytes)"
 	status_close
 	[ "$(ask "$name is on the card" "Unplug the USB cable and put the card in the HuCard slot to check it" "Check it in the slot" "Done")" = 1 ] || return 0
@@ -1943,6 +1943,61 @@ usb_updates() {
 	sync
 }
 
+# a USB stick was just plugged in ("__USB__:new:sdb1"): if it holds an update
+# file for another version, offer it at once (the USB menu's import still
+# works too). Reader firmware files on it are copied and offered as usual.
+usb_peek() {
+	dev=$1
+	case $dev in *[0-9]) ;; *) sleep 1; [ -e /sys/block/$dev/${dev}1 ] && dev=${dev}1 ;; esac
+	mkdir -p $USB_MNT; umount $USB_MNT 2>/dev/null
+	t=0
+	until with_timeout 15 mount -t vfat -o ro,shortname=mixed /dev/$dev $USB_MNT 2>/dev/null; do
+		t=$((t + 1)); [ $t -ge 3 ] && { log "usb: new stick $dev: can't mount it, no update check"; return; }
+		sleep 1
+	done
+	best=""; bv=""
+	ls -t "$USB_MNT"/*.gxu "$USB_MNT"/ArchGX/*.gxu "$USB_MNT"/ArchGX/updates/*.gxu 2>/dev/null > $TMP/usb.gxu
+	while IFS= read -r f; do
+		[ -f "$f" ] || continue
+		if ! out=$(/usr/bin/gx-update check "$f" 2>/dev/null); then
+			log "usb: $(basename "$f") on the stick isn't a valid update: $(echo "$out" | sed 's/^error //')"; continue
+		fi
+		set -- $out; [ "$2" = "$(cur_version)" ] && continue
+		best=$f; bv=$2; break                            # the newest file on the stick
+	done < $TMP/usb.gxu
+	dst=""
+	if [ -n "$best" ]; then
+		mkdir -p "$UPD_DIR"; dst="$UPD_DIR/$(basename "$best")"
+		status_show "Copying $bv from the USB stick..." "" "-"
+		if cp "$best" "$dst.part" && mv "$dst.part" "$dst"; then
+			sync; echo "$(basename "$dst") $(stat -c %s "$dst")" >> $UPD_SEEN
+			log "usb: update file $(basename "$dst") ($bv) copied from the new stick"
+		else
+			rm -f "$dst.part"; dst=""; log "usb: copying $(basename "$best") failed"
+		fi
+		status_close
+	fi
+	uf2=""
+	for f in "$USB_MNT"/gxreader*.uf2 "$USB_MNT"/ArchGX/reader-fw/*.uf2 "$USB_MNT"/ArchGX/gxreader*.uf2; do
+		[ -f "$f" ] || continue
+		mkdir -p "$RFW_DIR"
+		cp "$f" "$RFW_DIR/$(basename "$f").part" && mv "$RFW_DIR/$(basename "$f").part" "$RFW_DIR/$(basename "$f")" &&
+			{ uf2=1; log "usb: reader firmware $(basename "$f") copied from the new stick"; }
+	done
+	usb_unmount
+	if [ -n "$best" ] && [ -z "$dst" ]; then
+		show_error "Couldn't copy the update" "Check the USB stick, or use Import in the USB menu"
+	elif [ -n "$dst" ]; then
+		mb=$(( ($(stat -c %s "$dst") + 524288) / 1048576 ))
+		if [ "$(ask "$bv is on the USB stick" "Signed by ArchGX · ${mb} MB · now running $(cur_version). Your games and saves aren't changed" "Install now" "Later")" = 1 ]; then
+			update_install "$bv" "$dst"
+		else
+			log "usb: $bv kept for later (Settings > Updates)"
+		fi
+	fi
+	[ -n "$uf2" ] && reader_fw_offer
+}
+
 # ------------------------------------------- GX Reader firmware (GP2.4-beta12)
 # .uf2 files in reader-fw/ on the SD card (WinSCP, or a USB stick's import).
 # gx-reader-update restarts the board into the RP2350's ROM loader and copies
@@ -2092,6 +2147,7 @@ while :; do
 	0:__ICFLASH__:new) log "icflash: USB Flash HuCard plugged in"
 	                  [ "$(ask "USB Flash HuCard connected" "1 MB card. Writing erases it first" "Write a game" "Not now")" = 1 ] && ic_write; fails=0 ;;
 	0:__ICFLASH__)    ic_write; fails=0 ;;
+	0:__USB__:new:*)  usb_peek "${choice#__USB__:new:}"; fails=0 ;;
 	0:__USB__:*)      m=${choice#__USB__:}; usb_job "${m%%:*}" "${m#*:}"; fails=0 ;;
 	0:?*)             run_game "$choice" "$how"; fails=0 ;;
 	*)              fails=$((fails+1)); log "picker exited ($rc)"; ensure_display

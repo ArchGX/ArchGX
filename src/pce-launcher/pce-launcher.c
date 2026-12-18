@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta19"
+#define ARCHGX_VERSION "GP2.4-beta20"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -650,7 +650,11 @@ static int usb_check(void)
     char now[32] = "", p[600], real[PATH_MAX], *q;
     DIR *d;
     struct dirent *e;
-    if (getenv("PCE_LAUNCHER_USBSTICK")) snprintf(now, sizeof now, "%s", getenv("PCE_LAUNCHER_USBSTICK"));   /* test hook */
+    if (getenv("PCE_LAUNCHER_USBSTICK")) {   /* test hook: a name, or @file holding the name (may change while running) */
+        const char *h = getenv("PCE_LAUNCHER_USBSTICK");
+        if (*h == '@') { FILE *f = fopen(h + 1, "r"); if (f) { if (!fgets(now, sizeof now, f)) now[0] = 0; fclose(f); now[strcspn(now, "\n")] = 0; } }
+        else snprintf(now, sizeof now, "%s", h);
+    }
     else if ((d = opendir("/sys/block"))) {
         while (!now[0] && (e = readdir(d))) {
             FILE *f;
@@ -3749,7 +3753,14 @@ int main(int argc, char **argv)
                     SDL_Log("exit: usb flash hucard plugged in");
                     _exit(0);
                 }
-                if (cd_check() | usb_check() | icc) {  /* disc, USB stick or flash card in or out: list it */
+                int usc = usb_check();
+                if (usc && usb_dev[0] && mode == M_LIST && !shot) {   /* USB stick plugged in: gx-start looks for an update on it */
+                    FILE *f = fopen(argv[2], "w");
+                    if (f) { fprintf(f, "__USB__:new:%s\n", usb_dev); fclose(f); }
+                    SDL_Log("exit: usb stick %s plugged in", usb_dev);
+                    _exit(0);
+                }
+                if (cd_check() | usc | icc) {  /* disc, USB stick or flash card in or out: list it */
                     char keep[1024];
                     snprintf(keep, sizeof keep, "%s", sel < ngames ? games[sel].path : "");
                     scan_library();

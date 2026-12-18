@@ -34,6 +34,15 @@
 
 static libusb_device_handle *ich;
 static int ic_sim_in = -1, ic_sim_out = -1;
+static int ic_pace = 1;          /* send no faster than the UART drains (see ic_send) */
+static int ic_latency = -1;      /* the FTDI latency timer as read back, ms */
+
+static double ic_clock(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
 
 static int ic_ctrl(int req, int value, int index)
 {
@@ -56,6 +65,16 @@ static int ic_open(void)
         ic_ctrl(4, 0x0008, 1) || ic_ctrl(2, 0, 1) || ic_ctrl(1, 0x0303, 1) || ic_ctrl(9, 2, 1)) {
         fprintf(stderr, "gx-cart: card setup failed\n"); return -1;
     }
+    {   /* read the latency timer back; set it again if the chip kept its 16 ms default */
+        unsigned char lt = 0;
+        int i;
+        for (i = 0; i < 3; i++) {
+            if (libusb_control_transfer(ich, 0xC0, 0x0A, 0, 1, &lt, 1, TMO) == 1) ic_latency = lt;
+            if (ic_latency == 2) break;
+            ic_ctrl(9, 2, 1);
+        }
+    }
+    {   const char *e = getenv("GXC_IC_PACE"); if (e && *e == '0') ic_pace = 0; }
     return 0;
 }
 
@@ -63,9 +82,24 @@ static int ic_send(const uint8_t *b, int n)
 {
     if (ic_sim_out >= 0) return write(ic_sim_out, b, n) == n ? 0 : -1;
     {
-        int done = 0, k;
+        /* The FT232R buffers 128 bytes from USB and sends them at 25.6 bytes/ms
+         * (256000 baud 8N1). More than that and it NAKs the rest; behind the
+         * console's USB hub each NAK costs several ms (beta19: 40 ms to send
+         * one 261-byte packet, ~10 ms of line time). So: 128 bytes at once,
+         * then 64 bytes each time the UART has made room for them. */
+        int done = 0, k, chunk;
+        double t0 = ic_clock();
         while (done < n) {
-            if (libusb_bulk_transfer(ich, 0x02, (unsigned char *)b + done, n - done, &k, TMO) && k <= 0) return -1;
+            chunk = n - done;
+            if (ic_pace) {
+                if (done < 128) { if (chunk > 128 - done) chunk = 128 - done; }
+                else {
+                    double due = t0 + (done - 128 + 64) / 25600.0 + 0.0002;   /* room for 64 more */
+                    if (chunk > 64) chunk = 64;
+                    while (ic_clock() < due) ;
+                }
+            }
+            if (libusb_bulk_transfer(ich, 0x02, (unsigned char *)b + done, chunk, &k, TMO) && k <= 0) return -1;
             done += k;
         }
     }
@@ -140,6 +174,7 @@ static int ic_main(int argc, char **argv)
     }
     if (ic_open()) { fprintf(stderr, "gx-cart: USB Flash HuCard not found (0403:6001)\n"); return 2; }
 
+    if (ic_sim_out < 0) printf("ftdi latency %d ms, %s\n", ic_latency, ic_pace ? "paced sends" : "unpaced sends");
     printf("progress erase 0\n");
     t_start = ic_now();
     for (o = 0; o < len; o += 256) {
