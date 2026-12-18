@@ -106,8 +106,17 @@ static int ic_recv(uint8_t *out, int n, int ms)
     return got;
 }
 
+static double ic_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 static int ic_main(int argc, char **argv)
 {
+    double t_start, t_erase = 0, t_send = 0, t_reply = 0, slowest = 0;
+    int retries = 0;
     const char *sub = argc > 2 ? argv[2] : "", *path;
     int invert = 0, a;
     size_t n, len, o;
@@ -132,7 +141,9 @@ static int ic_main(int argc, char **argv)
     if (ic_open()) { fprintf(stderr, "gx-cart: USB Flash HuCard not found (0403:6001)\n"); return 2; }
 
     printf("progress erase 0\n");
+    t_start = ic_now();
     for (o = 0; o < len; o += 256) {
+        double tp = ic_now(), ts;
         int i, tries, sum;
         pkt[0] = 0x5A; pkt[1] = o >> 16; pkt[2] = o >> 8; pkt[3] = o;
         for (i = 0; i < 256; i++) pkt[4 + i] = o + i < len ? img[o + i] : 0xFF;
@@ -140,8 +151,12 @@ static int ic_main(int argc, char **argv)
         pkt[260] = sum;
         for (tries = 0; ; tries++) {
             int r, ok;
+            ts = ic_now();
             if (ic_send(pkt, 261)) { fprintf(stderr, "gx-cart: lost the card (send at %zx)\n", o); return 1; }
+            if (o) t_send += ic_now() - ts;
+            ts = ic_now();
             r = ic_recv(rep, 6, o == 0 ? 45000 : 3000);   /* the first packet waits for the chip erase */
+            if (o) t_reply += ic_now() - ts;
             for (sum = 0, i = 1; i < 5; i++) sum += rep[i];
             ok = r == 6 && rep[0] == 0xA5 && rep[1] == pkt[1] && rep[2] == pkt[2] && rep[3] == pkt[3] &&
                  (uint8_t)sum == rep[5] && rep[4] == 1;
@@ -153,10 +168,17 @@ static int ic_main(int argc, char **argv)
                 return 1;
             }
             fprintf(stderr, "gx-cart: retrying the packet at %zx\n", o);
+            retries++;
             if (r < 6) { uint8_t junk[64]; ic_recv(junk, sizeof junk, 300); }   /* drop a late reply */
         }
-        if (o == 0) printf("progress erase 100\n");
+        if (o == 0) { t_erase = ic_now() - t_start; printf("progress erase 100\n"); }
+        else if (ic_now() - tp > slowest) slowest = ic_now() - tp;
         if ((o & 0x3FFF) == 0 || o + 256 >= len) printf("progress write %u\n", (unsigned)((o + 256) * 100 / len));
+    }
+    {
+        double pk = len > 256 ? (double)(len / 256 - 1) : 1, all = ic_now() - t_start;
+        printf("time erase %.1f s, write %.1f s, %.1f ms per packet (send %.1f, reply %.1f), slowest %.0f ms, %d retries\n",
+               t_erase, all - t_erase, (all - t_erase) * 1000 / pk, t_send * 1000 / pk, t_reply * 1000 / pk, slowest * 1000, retries);
     }
     printf("progress write 100\nwrote %zu bytes%s\n", len, invert ? " (bits inverted)" : "");
     return 0;

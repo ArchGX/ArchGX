@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta19: back to the beta17 timing, safer USB Flash HuCard
+
+- RetroArch refresh rate back to the stock 59.94 (beta18's 60.00 made games feel a little fast and the controller sluggish).
+- The real display refresh rate is now logged: measured once per boot by the launcher (`launcher.log`), and the HDMI pixel clock in `gx-start.log`.
+- USB Flash HuCard: won't write while the card is also in the HuCard slot (asks to take it out); asks to unplug its USB cable before the slot check; logs erase and write times per packet.
+
 ## GP2.4-beta18: USB Flash HuCard, reader update fix, EverDrive fixes
 
 - USB Flash HuCard (IncognitoChip V3.0-C, FTDI 0403:6001): plug it into a console USB port to write a game from the library (1 MB max, about a minute), with an optional check through the cart slot. "Write it for a Japanese PC Engine" inverts the data bits. Works without the GX Reader board (`gx-cart icflash`).

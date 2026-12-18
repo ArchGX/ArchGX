@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta18"
+#define ARCHGX_VERSION "GP2.4-beta19"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -1318,6 +1318,7 @@ static void save_last(const char *p)
 /* ----------------------------------------------------------- rendering */
 
 static SDL_Renderer *ren;
+static void measure_refresh(void);
 static TTF_Font *f_title, *f_item, *f_hint;
 static int W, H;
 static const SDL_Color white = {255, 255, 255, 255}, dim = {170, 178, 196, 255},
@@ -3235,6 +3236,28 @@ static void run_padtest(void)
     }
 }
 
+/* Once per boot: time 120 vsynced presents to log the display's real refresh
+ * rate (the HDMI mode only reports "60 Hz"; 59.94 and 60.00 matter for
+ * RetroArch's audio rate control). */
+static void measure_refresh(void)
+{
+    const char *mark = "/tmp/gx/display-hz";
+    if (access(mark, F_OK) == 0 || getenv("PCE_LAUNCHER_KEYS")) return;
+    Uint64 f = SDL_GetPerformanceFrequency(), t0 = 0;
+    int i, n = 120, skip = 20;
+    for (i = 0; i < n + skip; i++) {
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_RenderPresent(ren);
+        if (i == skip - 1) t0 = SDL_GetPerformanceCounter();
+    }
+    double sec = (double)(SDL_GetPerformanceCounter() - t0) / (double)f;
+    double hz = sec > 0 ? n / sec : 0;
+    fprintf(stderr, "INFO: display refresh measured %.3f Hz (%d frames in %.3f s)\n", hz, n, sec);
+    FILE *o = fopen(mark, "w");
+    if (o) { fprintf(o, "%.3f\n", hz); fclose(o); }
+}
+
 int main(int argc, char **argv)
 {
     SDL_Window *win;
@@ -3294,6 +3317,7 @@ int main(int argc, char **argv)
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     SDL_GetRendererOutputSize(ren, &W, &H);
+    measure_refresh();
 
     f_title = TTF_OpenFont(FONT_PATH, H / 16);
     f_item  = TTF_OpenFont(FONT_PATH, H / 26);

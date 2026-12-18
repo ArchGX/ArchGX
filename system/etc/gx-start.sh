@@ -798,13 +798,37 @@ flash_action() {
 # can't be read back over USB, so the check reads it through the cart slot.
 # The picker leaves with "__ICFLASH__:new" when the card is plugged in, and
 # "__ICFLASH__" from the library's "USB Flash HuCard" entry.
+# is the USB Flash HuCard (FTDI 0403:6001) on a USB port?
+ic_usb() {
+	for d in /sys/bus/usb/devices/*; do
+		[ "$(cat $d/idVendor 2>/dev/null)" = 0403 ] && [ "$(cat $d/idProduct 2>/dev/null)" = 6001 ] && return 0
+	done
+	return 1
+}
+# the card must not be in the HuCard slot while its USB cable is in: both
+# power it and the reader stops answering (seen in beta18). Waits for it to
+# come out; fails if cancelled.
+ic_slot_clear() {
+	[ -f "$CART_FILE" ] || return 0
+	log "icflash: a card is in the HuCard slot: asking to take it out"
+	status_show "Take the card out of the HuCard slot" "Don't have it in the slot and on USB at the same time" "-" cancel
+	t=0
+	while [ -f "$CART_FILE" ] && [ $t -lt 240 ]; do
+		[ -f $TMP/status.abort ] && { rm -f $TMP/status.abort; status_close; return 1; }
+		sleep 0.5; t=$((t + 1))
+	done
+	status_close
+	[ -f "$CART_FILE" ] && return 1
+	return 0
+}
 ic_write() {
+	ic_slot_clear || return 1
 	rm -f $TMP/pick
 	PCE_LAUNCHER_MAXSIZE=1048576 /usr/bin/pce-launcher --pick write "$GAMES" $TMP/pick >> $LOGD/launcher.log 2>&1
 	rom=$(head -1 $TMP/pick 2>/dev/null)
 	[ -f "$rom" ] || return 1
 	name=$(title_of "$rom")
-	case "$(ask "Write $name to the USB Flash HuCard?" "Everything on the card is replaced. Takes about a minute" "!Write it" "Write it for a Japanese PC Engine" "Cancel")" in
+	case "$(ask "Write $name to the USB Flash HuCard?" "Everything on the card is replaced. Takes a few minutes" "!Write it" "Write it for a Japanese PC Engine" "Cancel")" in
 	1) inv="" ;;
 	2) inv=--invert ;;
 	*) return 1 ;;
@@ -819,6 +843,7 @@ ic_write() {
 	fi
 	set -- $(grep '^rom crc' $TMP/gxc.out | head -1)
 	ic_crc=$3; ic_size=$5
+	grep '^time ' $TMP/gxc.out | head -1 | sed 's/^/icflash: /' | while read -r l; do log "$l"; done
 	log "icflash: wrote $(basename "$rom")${inv:+ (bits inverted)} (crc32 $ic_crc, $ic_size bytes)"
 	status_close
 	[ "$(ask "$name is on the card" "Unplug the USB cable and put the card in the HuCard slot to check it" "Check it in the slot" "Done")" = 1 ] || return 0
@@ -827,7 +852,16 @@ ic_write() {
 
 # wait for the card in the slot, read it as usual and compare with the game
 ic_check() {
-	status_show "Put the card in the HuCard slot" "Unplug its USB cable first" "-" cancel
+	if ic_usb; then
+		status_show "Unplug the card's USB cable" "Then put it in the HuCard slot" "-" cancel
+		t=0
+		while ic_usb && [ $t -lt 240 ]; do
+			[ -f $TMP/status.abort ] && { rm -f $TMP/status.abort; status_close; return; }
+			sleep 0.5; t=$((t + 1))
+		done
+		ic_usb && { status_close; show_error "The card is still on USB" "Check it later by playing it from the slot"; return; }
+	fi
+	status_show "Put the card in the HuCard slot" "" "-" cancel
 	t=0
 	while [ ! -f "$CART_FILE" ] && [ $t -lt 240 ]; do
 		[ -f $TMP/status.abort ] && { rm -f $TMP/status.abort; status_close; return; }
@@ -1666,6 +1700,10 @@ fi
 mkdir -p "$GAMES" "$LOGD" "$SAVES" "$BIOS_DIR" "$F_PCE" "$F_TG" "$F_SGX" "$F_CD"
 [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 262144 ] && mv "$LOG" "$LOG.old"
 log "==== $(cat /etc/archgx-release 2>/dev/null || echo ArchGX) ($(date))"
+# the HDMI pixel clock tells 60.00 Hz (74250 kHz at 720p) from 59.94 (74176)
+grep -q debugfs /proc/mounts || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+dclk=$(grep -o 'dclk[^ ]*' /sys/kernel/debug/dri/0/summary 2>/dev/null | head -1)
+[ -n "$dclk" ] && log "display: $(grep -o '[0-9]*x[0-9]*[pi][0-9]*' /sys/kernel/debug/dri/0/summary 2>/dev/null | head -1) $dclk"
 # the first-start log (kept on /userdata in case the card couldn't be formatted)
 [ -f /userdata/fix_storage.log ] && cp /userdata/fix_storage.log "$LOGD/fix_storage-steps.log" 2>/dev/null
 [ -n "$label_msg" ] && log "$label_msg"

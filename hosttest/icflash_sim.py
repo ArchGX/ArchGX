@@ -78,6 +78,7 @@ check('512 KB: exit 0', rc == 0, err)
 check('512 KB: card holds the mirrored cart image', mem == cart_image(r512))
 check('512 KB: 4096 packets (whole 1 MB chip)', n == 4096, str(n))
 check('512 KB: rom crc line', 'rom crc %08x size %d' % (zlib.crc32(r512), len(r512)) in out, out[:80])
+check('512 KB: timing line', 'time erase ' in out and 'ms per packet' in out and '0 retries' in out, [l for l in out.splitlines() if l.startswith('time')])
 check('512 KB: progress erase then write 100', 'progress erase 100' in out and out.strip().endswith('(bits inverted)') is False and 'progress write 100' in out)
 
 r384 = bytes(random.randrange(256) for _ in range(0x60000))
