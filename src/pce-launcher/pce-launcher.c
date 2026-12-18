@@ -503,6 +503,13 @@ static int ed_in_library(const char *name)   /* already copied (same name) into 
     char p[1400], base[256];
     int t;
     struct stat st;
+    if (!strncmp(ed_dir, "ArchGX/", 7) && !strstr(ed_dir, "..")) {   /* put there by Copy to EverDrive: same folders */
+        snprintf(p, sizeof p, "%s/%s/%s", lib_dir, ed_dir + 7, name);
+        if (stat(p, &st) == 0) {
+            snprintf(p, sizeof p, "%s/%s/.archgx-copying", lib_dir, ed_dir + 7);
+            if (stat(p, &st) != 0) return 1;
+        }
+    }
     if (ed_is_cd(name)) {
         snprintf(base, sizeof base, "%s", name); *strrchr(base, '.') = 0;
         snprintf(p, sizeof p, "%s/CD Games/%s/%s", lib_dir, base, name);

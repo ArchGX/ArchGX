@@ -497,7 +497,10 @@ run_game() {
 	status_close
 	gt0=$(sed 's/ .*//; s/\.//' /proc/uptime)  # play time in 1/100 s, for the pace line
 	ig=""
-	if [ -n "$started" ]; then                # in-game menu: RUN + SELECT
+	# in-game menu (RUN + SELECT) whenever RetroArch is still running, even if the first picture took
+	# longer than 20 s (Play now from an EverDrive can): without it the only way out is a reset
+	[ -z "$started" ] && kill -0 $ra 2>/dev/null && log "no picture after 20 s: starting the in-game menu anyway"
+	if [ -n "$started" ] || kill -0 $ra 2>/dev/null; then
 		/usr/bin/pce-launcher --ingame $RA_FIFO "$SAVES/$base" "$title" >> $LOGD/ingame.log 2>&1 &
 		ig=$!
 	fi
@@ -814,6 +817,9 @@ ted_kind() {
 # where a game file from the EverDrive goes in the library ("" = not a game)
 ed_dest() {
 	b=$(basename "$1")
+	case "$1" in                      # put there by Copy to EverDrive: the same library folder
+	ArchGX/*/*) case "$1" in *..*) ;; *) d=${1#ArchGX/}; echo "$GAMES/${d%/*}"; return ;; esac ;;
+	esac
 	case "$b" in
 	*.[cC][uU][eE]|*.[cC][cC][dD]|*.[cC][hH][dD]) echo "$F_CD/${b%.*}" ;;
 	*.[pP][cC][eE]|*.[sS][gG][xX]) tab_of "$b" ;;
@@ -1031,8 +1037,16 @@ ed_kill_partial() {
 # remove an unfinished game folder (only one gx-cart marked as being copied)
 ed_cleanup() {
 	rm -f "$1"/*.part
-	[ -f "$1/.archgx-copying" ] && { rm -f "$1"/* "$1/.archgx-copying"; }
+	[ -f "$1/.archgx-copying" ] && { rm -f "$1"/* "$1/.archgx-copying" "$1/.archgx-blocks"; }
 	rmdir "$1" 2>/dev/null
+}
+# at start: a copy from the EverDrive cut short by a reset or power cut leaves its folder marked
+# .archgx-copying; remove it so a half-copied game never shows in the library
+sweep_unfinished() {
+	find "$GAMES" -maxdepth 4 -name .archgx-copying 2>/dev/null | while read -r m; do
+		d=${m%/.archgx-copying}
+		ed_cleanup "$d"; log "everdrive: removed an unfinished copy at start: ${d#$GAMES/}"
+	done
 }
 ed_fail() {   # $1 = ed_job's result
 	case $1 in
@@ -1126,6 +1140,14 @@ ed_action() {
 	play|playnow|copy)
 		b=$(basename "$2"); dd=$(ed_dest "$2")
 		[ -n "$dd" ] || { show_error "ArchGX can't play this file" "$b"; return; }
+		case "$2" in ArchGX/*)            # from Copy to EverDrive and still in the library: use that copy
+			if [ -f "$dd/$b" ] && [ ! -f "$dd/.archgx-copying" ]; then
+				log "everdrive: $2 is in the library (${dd#$GAMES/}): using that copy"
+				if [ "$1" = copy ]; then status_show "$(title_of "$b") is already in the library" "${dd#$GAMES/}" 100 ""; sleep 2; status_close
+				else focus_game "$dd/$b"; run_game "$dd/$b"; fi
+				return
+			fi ;;
+		esac
 		case "$1:$b" in
 		play:*.[cC][uU][eE])                                   # CD game: start while it copies (tested, the default)
 			ed_play_early "Copying $(title_of "$b")" "$2" "$dd" "$b"; r=$?
@@ -1922,7 +1944,7 @@ reader_fw_recover() {
 # WiFi and SSH (GP2.4): off until switched on in Settings > Network
 /etc/gx-net.sh daemon > /dev/null 2>&1 &
 
-sort_root; tidy_names
+sweep_unfinished; sort_root; tidy_names
 # cart in at power-on: play it straight away (reader ~2-5 s, dump file up to ~15 s)
 t=0
 while [ ! -f "$CART_FILE" ] && { [ $t -lt 8 ] || { [ $t -lt 20 ] && [ -n "$(reader_part)" ]; }; }; do

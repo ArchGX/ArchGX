@@ -84,6 +84,10 @@ static uint64_t fb_htotal, fb_hdone;
 /* statistics */
 static unsigned fb_nurg, fb_nstream, fb_nhead, fb_nreads, fb_nwaits, fb_iv_reads, fb_iv_waits;
 static double fb_wait_tot, fb_wait_max, fb_iv_wait_max;
+static double fb_tlast = -1e9;                       /* when the game last read */
+static unsigned fb_iv_nf, fb_iv_sw, fb_nsw;          /* cart fetches / file switches (30 s, all) */
+static double fb_iv_fms, fb_iv_fmax, fb_iv_umax;     /* fetch time: sum, longest, longest urgent */
+#define FB_QUIET 3                                   /* s without game reads before the copy may switch files */
 
 static double fb_now(void) { return now_s(); }
 
@@ -167,6 +171,7 @@ static void fb_touch(int i, uint64_t off, uint32_t len)
 {
     int k, old = 0;
     double t = fb_now();
+    fb_tlast = t;
     for (k = 0; k < FB_NS; k++) {
         if (fb_s[k].i == i && off + FB_BLK * 4 >= fb_s[k].pos && off <= fb_s[k].pos + FB_AHEAD) {
             if (off + len > fb_s[k].pos) { if (off <= fb_s[k].pos + FB_BLK) fb_s[k].seq += off + len - fb_s[k].pos; fb_s[k].pos = off + len; }
@@ -210,6 +215,8 @@ static int fb_pick(int *pi, uint64_t *pb, int *pn, char *why)
         for (k = 0; k < fb_n && fb[k].done == fb[k].size; k++) { }
         if (k < fb_n) {
             uint64_t b = fb[k].done / FB_BLK;
+            if (fb[k].side[b] < 0 && fb_ready && ted_kind == 1 && k != fb_cur && t - fb_tlast < FB_QUIET)
+                return 0;      /* the game is reading: don't move the cart off its file for the copy */
             *pi = k; *pb = b; *pn = 1; *why = 'C';
             return fb[k].side[b] >= 0 ? 2 : 1;
         }
@@ -262,12 +269,18 @@ static void *fb_worker(void *arg)
             }
             front = off == fb[i].done;                      /* the next bytes of the library copy */
             pthread_mutex_unlock(&fb_mx);
+            { double tf = fb_now(); int sw = ted_kind == 1 && fb_cur != i;
             if (fb_cart_read(i, off, len, buf)) { pthread_mutex_lock(&fb_mx); fb_err = 1; pthread_cond_broadcast(&fb_cv_got); fprintf(stderr, "gx-cart: mount: cart read failed\n"); continue; }
             if (front ? pwrite(fb[i].lib, buf, len, (off_t)off) != (ssize_t)len
                       : pwrite(fb_side, buf, len, (off_t)fb_sidelen) != (ssize_t)len) {
                 pthread_mutex_lock(&fb_mx); fb_err = 1; pthread_cond_broadcast(&fb_cv_got); fprintf(stderr, "gx-cart: mount: write failed\n"); continue;
             }
+            tf = fb_now() - tf;
             pthread_mutex_lock(&fb_mx);
+            fb_iv_nf++; fb_iv_sw += sw; fb_nsw += sw; fb_iv_fms += tf;
+            if (tf > fb_iv_fmax) fb_iv_fmax = tf;
+            if (why == 'U' && tf > fb_iv_umax) fb_iv_umax = tf;
+            }
             if (front) { fb[i].done += len; fb_tdone += len; fb_dirty = 1; }
             else { int k; for (k = 0; k < n; k++) fb[i].side[b + k] = (int64_t)(fb_sidelen + (uint64_t)k * FB_BLK); fb_sidelen += len; }
             if (why == 'U') fb_nurg += n; else if (why == 'S') fb_nstream += n; else if (why == 'H') { fb_nhead += n; fb_hdone += len; }
@@ -487,6 +500,7 @@ static int fb_mount(const char *cue, const char *libdir, const char *mnt)
     for (k = 0; k < FB_NS; k++) { fb_s[k].i = -1; fb_s[k].t = 0; }
     fb_nurg = fb_nstream = fb_nhead = fb_nreads = fb_nwaits = fb_iv_reads = fb_iv_waits = 0;
     fb_wait_tot = fb_wait_max = fb_iv_wait_max = 0;
+    fb_tlast = -1e9; fb_iv_nf = fb_iv_sw = fb_nsw = 0; fb_iv_fms = fb_iv_fmax = fb_iv_umax = 0;
     fb_libdir = libdir;
     snprintf(fb[0].name, sizeof fb[0].name, "%s", base_of(cue));
     snprintf(fb[0].cart, sizeof fb[0].cart, "%s", cue);
@@ -568,9 +582,12 @@ static int fb_mount(const char *cue, const char *libdir, const char *mnt)
                 while (b < fb_nblk(i) && fb_have(i, b) && (b * FB_BLK - fb_s[k2].pos / FB_BLK * FB_BLK) < FB_AHEAD * 2) b++;
                 if (b * FB_BLK > fb_s[k2].pos && b * FB_BLK - fb_s[k2].pos > ahead) ahead = b * FB_BLK - fb_s[k2].pos;
             }
-            if (fb_iv_reads) fprintf(stderr, "edfs: %u reads in 30 s, %u waited for the cart (longest %.0f ms), %llu KB buffered ahead, copy %d%%\n",
-                                     fb_iv_reads, fb_iv_waits, fb_iv_wait_max * 1000, (unsigned long long)ahead / 1024, fb_total ? (int)(fb_tdone * 100 / fb_total) : 100);
+            if (fb_iv_reads) fprintf(stderr, "edfs: %u reads in 30 s, %u waited for the cart (longest %.0f ms), %llu KB buffered ahead, copy %d%%; "
+                                     "cart: %u fetches, %u file switches, %.0f ms avg, longest %.0f ms (urgent %.0f ms)\n",
+                                     fb_iv_reads, fb_iv_waits, fb_iv_wait_max * 1000, (unsigned long long)ahead / 1024, fb_total ? (int)(fb_tdone * 100 / fb_total) : 100,
+                                     fb_iv_nf, fb_iv_sw, fb_iv_nf ? fb_iv_fms * 1000 / fb_iv_nf : 0, fb_iv_fmax * 1000, fb_iv_umax * 1000);
             fb_iv_reads = fb_iv_waits = 0; fb_iv_wait_max = 0;
+            fb_iv_nf = fb_iv_sw = 0; fb_iv_fms = fb_iv_fmax = fb_iv_umax = 0;
             pthread_mutex_unlock(&fb_mx);
             tstat = tn;
         }
@@ -583,6 +600,7 @@ static int fb_mount(const char *cue, const char *libdir, const char *mnt)
     pthread_join(wt, NULL);
     printf("served %u game reads, %u waited for the cart (longest %.0f ms, %.1f s in all); blocks: %u on demand, %u streamed ahead, %u head start\n",
            fb_nreads, fb_nwaits, fb_wait_max * 1000, fb_wait_tot, fb_nurg, fb_nstream, fb_nhead);
+    if (ted_kind == 1) fprintf(stderr, "edfs: %u file switches on the cart\n", fb_nsw);
     close(fd);
     close(fb_side);
     remove(stopf);
