@@ -1,5 +1,11 @@
 # Changelog
 
+## GP2.4-beta22: WiFi joins without re-plugging the adapter
+
+- Connecting to a network now restarts the WiFi service cleanly with the new settings (what re-plugging the adapter did). Before, the Network screen could hang after entering the password until the adapter was unplugged and plugged back in.
+- Every WiFi command has a time limit (8 s), so the Network screen can't hang on a stuck driver.
+- If a join hasn't completed after 45 s, the WiFi service is restarted once more; still nothing after that is logged as a likely wrong password (`net.log`).
+
 ## GP2.4-beta21: version label, online updates
 
 - The running version is shown in small text under the ArchGX logo on the library screen (game rows cover it when the list is long).

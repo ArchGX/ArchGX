@@ -134,7 +134,34 @@ newpass() {                       # 8 easy-to-read characters: xxxx-xxxx
 	echo "${p%????}-${p#????}" > $SSHD/password; chmod 600 $SSHD/password; sync
 }
 
-wcli() { wpa_cli -p $CTRL -i "$(iface)" "$@" 2>/dev/null; }
+# run a command for at most $1 seconds: a stuck WiFi driver must never hang the
+# Network screen (GP2.4-beta22). Output passes through; 124 on timeout.
+tmo() {
+	tw=$1; shift
+	"$@" & tp=$!; tn=0
+	while kill -0 $tp 2>/dev/null; do
+		[ $tn -ge $((tw * 10)) ] && { kill -9 $tp 2>/dev/null; log "no answer after ${tw}s: $*"; return 124; }
+		sleep 0.1; tn=$((tn + 1))
+	done
+	wait $tp
+}
+wcli() { tmo 8 wpa_cli -p $CTRL -i "$(iface)" "$@" 2>/dev/null; }
+
+# Start wpa_supplicant afresh with the saved settings: the same as unplugging and
+# re-plugging the adapter, which always joined when changing the settings of the
+# running wpa_supplicant didn't (GP2.4-beta21 and earlier: the Network screen hung
+# after "Connect" until the adapter was re-plugged).
+wpa_restart() {
+	if running wpa; then
+		p=$(cat $RUN/wpa.pid); kill "$p" 2>/dev/null
+		n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done
+		kill -0 "$p" 2>/dev/null && { kill -9 "$p" 2>/dev/null; log "wpa_supplicant had to be stopped hard"; }
+	fi
+	rm -f $RUN/wpa.pid $RUN/wpa.ready $RUN/reconf
+	i=$(iface); [ -n "$i" ] && rm -f "$CTRL/$i"
+	[ -f $RUN/dhcp.pid ] && kill "$(cat $RUN/dhcp.pid)" 2>/dev/null; rm -f $RUN/dhcp.pid
+	wpa_up
+}
 
 case "$1" in
 daemon)
@@ -145,6 +172,19 @@ daemon)
 		i=$(iface)
 		if [ -n "$i" ] && running wpa && [ ! -f $RUN/wpa.ready ] && [ -S $CTRL/$i ] && flock -n $RUN/lock true; then
 			lock; log "wpa_supplicant finished starting"; wpa_ready "$i"; exec 9>&-
+		fi
+		if [ -f $RUN/joining ] && flock -n $RUN/lock true; then
+			st=$(wcli status | sed -n 's/^wpa_state=//p')
+			if [ "$st" = COMPLETED ]; then
+				rm -f $RUN/joining $RUN/joining.retried; log "joined"
+			elif [ $(( $(date +%s) - $(cat $RUN/joining 2>/dev/null || echo 0) )) -ge 45 ]; then
+				if [ -f $RUN/joining.retried ]; then
+					rm -f $RUN/joining $RUN/joining.retried; log "still not joined (state ${st:-none}): check the password"
+				else
+					touch $RUN/joining.retried; date +%s > $RUN/joining
+					lock; log "not joined after 45 s (state ${st:-none}): restarting wpa_supplicant once more"; wpa_restart; exec 9>&-
+				fi
+			fi
 		fi
 		if [ "$(get wifi)" = 1 ] && flock -n $RUN/lock true; then
 			# a supported dongle present (vendor:product in the driver's list)?
@@ -185,14 +225,13 @@ connect)
 		if [ -n "$GXNET_PSK" ]; then printf '\tpsk="%s"\n' "$GXNET_PSK"; else printf '\tkey_mgmt=NONE\n'; fi
 		printf '}\n'
 	} > $WPA_CONF.new && chmod 600 $WPA_CONF.new && mv $WPA_CONF.new $WPA_CONF; sync
-	log "joining \"$GXNET_SSID\""
-	if running wpa && [ -S $CTRL/"$(iface)" ]; then wcli reconfigure > /dev/null; wcli reconnect > /dev/null; dhcp_up "$(iface)"
-	elif running wpa; then touch $RUN/reconf; log "WiFi adapter still starting: joins when it is ready"
-	else wpa_up; fi ;;
+	log "joining \"$GXNET_SSID\" (restarting wpa_supplicant with the new network)"
+	rm -f $RUN/joining.retried; date +%s > $RUN/joining
+	wpa_restart ;;
 wifi)
 	lock
 	if [ "$2" = on ]; then put wifi 1; modules_up && wpa_up
-	else put wifi 0; wpa_down; log "WiFi off"; fi ;;
+	else put wifi 0; rm -f $RUN/joining $RUN/joining.retried; wpa_down; log "WiFi off"; fi ;;
 country)
 	lock
 	case "$2" in [A-Z][A-Z]) put country "$2"; log "country $2 (WiFi channels change at the next start)" ;; esac ;;
