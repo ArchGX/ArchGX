@@ -8,6 +8,7 @@ ArchGX's own code is licensed under the **GNU General Public License v3 or later
 |---|---|---|---|
 | ArchGX | `pce-launcher`, `pce-normalize`, `cd-rip`, `fat-label`, `zipit`, `gx-start.sh`, `gx-reset.sh`, `fix_storage.sh`, configs, installer script, installer app | GPL-3.0-or-later | This repository |
 | Go standard library and runtime | built into the installer app (Go 1.24) | BSD-3-Clause | https://go.dev |
+| Mozilla CA certificate list (Ubuntu `ca-certificates` 20261130ubuntu0.24.04.1) | built into `gx-update` (`installer/app/cacerts.pem`), for checking GitHub's HTTPS certificates | MPL-2.0 | https://wiki.mozilla.org/CA/Included_Certificates, Ubuntu package `ca-certificates` |
 | **RetroArch** v1.7.4 with the ArchGX patch | `usr/bin/retroarch` | GPL-3.0-or-later | Upstream https://github.com/libretro/RetroArch tag `v1.7.4` (commit `02e23be`), plus [`retroarch/0001-archgx-retron-gx.patch`](retroarch/0001-archgx-retron-gx.patch) and the build recipe ([`retroarch/`](retroarch/), [`scripts/build.sh`](scripts/build.sh)) |
 | **Beetle SuperGrafx** libretro core | `usr/lib/libretro/mednafen_supergrafx_libretro.so` (from GP2) | GPL-2.0-only (Mednafen; libretro port) | Upstream https://github.com/libretro/beetle-supergrafx-libretro commit `9c11dcd`, built unmodified by [`scripts/build.sh`](scripts/build.sh) with `HAVE_CDROM=0` and the [glibc 2.26 shim](src/compat/glibc226_shim.c) |
 | libretro-common | built into `retroarch`, the filters and the SuperGrafx core | MIT-style (per-file headers) | RetroArch and core trees, `libretro-common/` |

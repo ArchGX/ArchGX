@@ -1898,6 +1898,9 @@ update_offer() {
 		fi
 		set -- $out; v=$2
 		[ "$v" = "$(cur_version)" ] && continue
+		if grep -qxF "$(basename "$f")" $TMP/upd-auto 2>/dev/null; then   # the check at start downloaded it
+			update_ask "$v" "$f" "from GitHub"; return
+		fi
 		mb=$(( ($(stat -c %s "$f") + 524288) / 1048576 ))
 		if [ "$(ask "$v is ready to install" "Signed by ArchGX · ${mb} MB · from the SD card. Your games and saves aren't changed" "Install now" "Later")" = 1 ]; then
 			update_install "$v" "$f"
@@ -1906,24 +1909,114 @@ update_offer() {
 	done
 }
 
+# ------------------------------------------------ online updates (GP2.4-beta21)
+# The latest published GitHub release of ArchGX (pre-releases and drafts never
+# count, so betas don't reach the public). A first line in
+# ArchGX/update-url.txt on the SD card points the check somewhere else (tests):
+# "owner/repo", a GitHub repository URL or a direct archgx-<version>.gxu link.
+upd_source() { sed -n '1{s/\r//;s/^[[:space:]]*//;s/[[:space:]]*$//;p}' "$ROM/ArchGX/update-url.txt" 2>/dev/null; }
+wifi_online() { /etc/gx-net.sh status 2>/dev/null | grep -q '^state=COMPLETED' && /etc/gx-net.sh status 2>/dev/null | grep -q '^ip=[0-9]'; }
+set_setting() {                                  # $1 = key, $2 = value, in archgx-settings.cfg
+	touch "$SETTINGS"; sed -i "/^$1=/d" "$SETTINGS"; echo "$1=$2" >> "$SETTINGS"; sync
+}
+
+# Settings > Updates > Check for updates
+update_online() {
+	if ! wifi_online; then
+		show_error "WiFi isn't connected" "Connect in Settings > Network, then check again"; return
+	fi
+	src=$(upd_source); [ -n "$src" ] && ulog "online: checking $src (ArchGX/update-url.txt)"
+	status_show "Checking for updates" "Asking GitHub for the latest ArchGX release..." "-" ""
+	out=$(/usr/bin/gx-update online-check $src 2>&1); rc=$?
+	status_close
+	ulog "online: $(echo "$out" | tail -1)"
+	set -- $(echo "$out" | tail -1)
+	case "$rc:$1" in
+	0:uptodate)
+		ask "Up to date" "$(cur_version) is the newest version (latest release: ${2:-none})" "OK" > /dev/null; return ;;
+	0:available) v=$2 ;;
+	*)	show_error "Couldn't check for updates" "$(echo "$out" | sed -n 's/^error //p' | tail -1)"; return ;;
+	esac
+	t="Downloading $v"
+	status_show "$t" "From GitHub. Your games and saves aren't changed" 0 ""
+	: > $TMP/upd-get.out
+	/usr/bin/gx-update online-get $src "$UPD_DIR" > $TMP/upd-get.out 2>&1 &
+	pid=$!
+	while kill -0 $pid 2>/dev/null; do
+		set -- $(grep '^progress' $TMP/upd-get.out | tail -1)
+		[ -n "$3" ] && status "$t" "From GitHub. Your games and saves aren't changed" "$3" ""
+		sleep 0.5
+	done
+	wait $pid; rc=$?
+	status_close
+	grep -v '^progress' $TMP/upd-get.out >> $UPD_LOG
+	line=$(grep '^downloaded' $TMP/upd-get.out | tail -1)
+	if [ $rc -ne 0 ] || [ -z "$line" ]; then
+		show_error "The download didn't finish" "$(sed -n 's/^error //p' $TMP/upd-get.out | tail -1)"; return
+	fi
+	set -- $line; f=$3
+	echo "$(basename "$f") $(stat -c %s "$f")" >> $UPD_SEEN; sync   # offered here: not again at start
+	update_ask "$v" "$f" "from GitHub"
+}
+
+# "<version> is available": $1 = version, $2 = file, $3 = where it came from
+update_ask() {
+	mb=$(( ($(stat -c %s "$2") + 524288) / 1048576 ))
+	if [ "$(ask "$1 is available" "Signed by ArchGX, ${mb} MB, $3. Takes about a minute; don't switch off" "Install now" "Later")" = 1 ]; then
+		update_install "$1" "$2"
+	else
+		ulog "kept $1 for later (Settings > Updates)"
+	fi
+}
+
+# Settings > Updates > Check at start: once per boot, as soon as WiFi is up.
+# Silent unless there's a newer release; the library then offers it.
+update_autocheck() {
+	[ "$(setting updcheck 0)" = 1 ] || return
+	n=0
+	until wifi_online; do
+		sleep 10; n=$((n+1))
+		[ "$(setting updcheck 0)" = 1 ] || return     # switched off meanwhile
+	done
+	sleep 3
+	src=$(upd_source)
+	out=$(/usr/bin/gx-update online-get $src "$UPD_DIR" 2>&1)
+	echo "$out" | grep -v '^progress' | sed 's/^/online (at start): /' | while IFS= read -r l; do ulog "$l"; done
+	if line=$(echo "$out" | grep '^downloaded'); then
+		f=$(echo "$line" | cut -d' ' -f3)
+		grep -qxF "$(basename "$f") $(stat -c %s "$f")" $UPD_SEEN 2>/dev/null && return   # offered before: Settings > Updates has it
+		basename "$f" >> $TMP/upd-auto
+		touch $TMP/upd-new
+	fi
+}
+
 # Settings > Updates
 update_menu() {
 	mkdir -p "$UPD_DIR"
-	list=$TMP/upd.list; update_list > $list
-	set --; i=0
-	while IFS='	' read -r v f; do
-		[ $i -lt 6 ] || break
-		if [ "$v" = "$(cur_version)" ]; then set -- "$@" "Reinstall $v"; else set -- "$@" "Install $v"; fi
-		i=$((i+1))
-	done < $list
-	if [ $i -eq 0 ]; then
-		show_error "No update files yet" "Copy an archgx-<version>.gxu file to \"updates\" on the SD card (WinSCP), or import it from a USB stick"
-		return
-	fi
-	c=$(ask "Updates" "Installed: $(cur_version). Files ready in the updates folder:" "$@" "Back")
-	[ -n "$c" ] && [ "$c" -le $i ] 2>/dev/null || return
-	line=$(sed -n "${c}p" $list)
-	update_install "${line%%	*}" "${line#*	}"
+	while :; do
+		list=$TMP/upd.list; update_list > $list
+		set --; i=0
+		while IFS='	' read -r v f; do
+			[ $i -lt 6 ] || break
+			if [ "$v" = "$(cur_version)" ]; then set -- "$@" "Reinstall $v"; else set -- "$@" "Install $v"; fi
+			i=$((i+1))
+		done < $list
+		if [ "$(setting updcheck 0)" = 1 ]; then ac="Check at start: On"; else ac="Check at start: Off"; fi
+		if [ $i -eq 0 ]; then sub="Installed: $(cur_version). No update files on the SD card"
+		else sub="Installed: $(cur_version). Files ready in the updates folder:"; fi
+		c=$(ask "Updates" "$sub" "$@" "Check for updates" "$ac" "Back")
+		[ -n "$c" ] || return
+		if [ "$c" -le $i ] 2>/dev/null; then
+			line=$(sed -n "${c}p" $list)
+			update_install "${line%%	*}" "${line#*	}"; return
+		fi
+		case $((c - i)) in
+		1) update_online ;;
+		2) if [ "$(setting updcheck 0)" = 1 ]; then set_setting updcheck 0; else set_setting updcheck 1; fi
+		   log "update: check at start $(setting updcheck 0)" ;;
+		*) return ;;
+		esac
+	done
 }
 
 # USB stick import: update files on the stick go to updates/ as well
@@ -2097,6 +2190,7 @@ reader_fw_recover() {
 
 # WiFi and SSH (GP2.4): off until switched on in Settings > Network
 /etc/gx-net.sh daemon > /dev/null 2>&1 &
+update_autocheck &                              # Settings > Updates > Check at start (off by default)
 
 sweep_unfinished; sort_root; tidy_names
 # cart in at power-on: play it straight away (reader ~2-5 s, dump file up to ~15 s)
@@ -2140,6 +2234,7 @@ while :; do
 	0:__USB__:report:*) report_job "${choice#__USB__:report:}"; fails=0 ;;
 	0:__REPORT__)     report_job ""; fails=0 ;;
 	0:__UPDATES__)    update_menu; fails=0 ;;
+	0:__UPDNEW__)     fails=0 ;;                       # downloaded by the check at start: update_offer asks
 	0:__READERFW__)   reader_fw_menu; fails=0 ;;
 	0:__FLASH__:*)    flash_action "${choice#__FLASH__:}"; fails=0 ;;
 	0:__ED__:*)       m=${choice#__ED__:}; ed_action "${m%%:*}" "${m#*:}"; fails=0 ;;

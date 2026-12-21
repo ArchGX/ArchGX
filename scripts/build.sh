@@ -109,7 +109,7 @@ KEY=$(cat "$TOP/keys/archgx-signing.pub")
 case "$KEY" in archgx-pub-1:*) ;; *) echo "error: keys/archgx-signing.pub is not an ArchGX public key" >&2; exit 1 ;; esac
 mkdir -p "$PAY/usr/bin"
 ( cd "$TOP/installer/app" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -tags gxupdate -trimpath \
-	-ldflags "-s -w -X main.signingKey=$KEY" -o "$PAY/usr/bin/gx-update" . )
+	-ldflags "-s -w -X main.signingKey=$KEY -X main.buildDate=$(date -u +%F)" -o "$PAY/usr/bin/gx-update" . )
 
 echo "== system files"
 for f in gx-start.sh gx-reset.sh fix_storage.sh; do install -m 755 "$TOP/system/etc/$f" "$PAY/etc/$f"; done

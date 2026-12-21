@@ -78,7 +78,7 @@ static int flash_on(void) { return getenv("PCE_LAUNCHER_FLASH") != NULL; }
 static int ed_on(void) { return getenv("PCE_LAUNCHER_ED") != NULL; }
 static int tab_shown(int t) { return t == T_FLASH ? flash_on() && !ed_on() : t == T_ED ? ed_on() : 1; }   /* an EverDrive isn't a flash cart */
 static int no_games_tab(int t) { return t == T_FLASH || t == T_ED || t == T_SET; }
-#define ARCHGX_VERSION "GP2.4-beta20"
+#define ARCHGX_VERSION "GP2.4-beta21"
 #define LOGO_PATH "/usr/share/archgx/logo.png"
 #define EMBLEM_PATH "/usr/share/archgx/emblem.png"
 #define MAX_RECENT 5
@@ -3753,6 +3753,13 @@ int main(int argc, char **argv)
                     SDL_Log("exit: usb flash hucard plugged in");
                     _exit(0);
                 }
+                if (mode == M_LIST && !shot && access("/tmp/gx/upd-new", F_OK) == 0) {   /* "Check at start" downloaded an update */
+                    FILE *f = fopen(argv[2], "w");
+                    unlink("/tmp/gx/upd-new");
+                    if (f) { fputs("__UPDNEW__\n", f); fclose(f); }
+                    SDL_Log("exit: an update was downloaded");
+                    _exit(0);
+                }
                 int usc = usb_check();
                 if (usc && usb_dev[0] && mode == M_LIST && !shot) {   /* USB stick plugged in: gx-start looks for an update on it */
                     FILE *f = fopen(argv[2], "w");
@@ -3787,6 +3794,18 @@ int main(int argc, char **argv)
         SDL_SetRenderDrawColor(ren, 20, 22, 30, 255);
         SDL_RenderClear(ren);
         if (bg) { SDL_RenderCopy(ren, bg, NULL, NULL); fill(0, 0, W, H, 0, 0, 0, 90); }
+        {   /* running version, small, under the ArchGX logo of the background (game rows cover it) */
+            static char ver[48];
+            if (!ver[0]) {
+                FILE *vf = fopen("/etc/archgx-release", "r");
+                char l[64] = "";
+                if (vf) { if (!fgets(l, sizeof l, vf)) l[0] = 0; fclose(vf); }
+                l[strcspn(l, "\r\n")] = 0;
+                snprintf(ver, sizeof ver, "%s", !strncmp(l, "ArchGX ", 7) ? l + 7 : l[0] ? l : ARCHGX_VERSION);
+            }
+            static const SDL_Color vc = {130, 136, 150, 255};
+            text(f_hint, ver, vc, W / 2, H * 755 / 1000, 1);
+        }
 
         {
             int eh = TTF_FontHeight(f_title), ew = draw_img(tex_emblem, list_x, H * 3 / 100, eh, 0), t, x = list_x;

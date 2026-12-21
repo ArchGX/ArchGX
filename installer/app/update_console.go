@@ -400,8 +400,17 @@ func main() {
 			rest = append(rest, args[i])
 		}
 	}
+	if len(rest) >= 1 && strings.HasPrefix(rest[0], "online") {
+		if rest[0] == "online" {
+			signal_ignore()
+		}
+		if err := onlineMain(rest[0], rest[1:], diskOverride, reboot); err != nil {
+			die(err)
+		}
+		return
+	}
 	if len(rest) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: gx-update check <file.gxu> | prepare <file.gxu> <dir> | apply <dir> [--no-reboot]")
+		fmt.Fprintln(os.Stderr, "usage: gx-update check <file.gxu> | prepare <file.gxu> <dir> | apply <dir> [--no-reboot] | online-check [source] | online-get [source] <dir> | online [source]")
 		os.Exit(2)
 	}
 	var err error

@@ -1,5 +1,15 @@
 # Changelog
 
+## GP2.4-beta21: version label, online updates
+
+- The running version is shown in small text under the ArchGX logo on the library screen (game rows cover it when the list is long).
+- **Settings > Updates > Check for updates:** asks GitHub for the latest published ArchGX release (drafts and pre-releases never count), downloads its signed `archgx-<version>.gxu` and offers it (Install now / Later). Needs WiFi. The file's signature is checked as for any update.
+- **Check at start** (off by default): once per boot, as soon as WiFi is up; silent unless there's a newer release, which the library then offers.
+- Over SSH: `gx-update online` checks, downloads, installs and restarts in one command (`online-check` / `online-get` for the parts).
+- Tests: a first line in `ArchGX/update-url.txt` on the SD card points the check at another repository (`owner/repo`) or a direct `.gxu` link. `scripts/make-test-update.sh` makes a copy of a release that differs only in its version name.
+- `gx-update` has Go's HTTPS client and Mozilla's CA list built in (MPL-2.0, see THIRD_PARTY.md); certificates are checked at no earlier than the build date (the console has no clock that survives a power cut).
+- Releases need one more file from now on: the signed `archgx-<version>.gxu`, attached with the installers.
+
 ## GP2.4-beta20: update from a USB stick on plug-in, faster USB Flash HuCard
 
 - Plug in a USB stick with an update file (`archgx-<version>.gxu` at its top level, in `ArchGX/` or `ArchGX/updates/`): the console offers it at once (Install now / Later). Reader firmware files on the stick are copied and offered too.
